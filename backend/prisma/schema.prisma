@@ -408,6 +408,7 @@ model DraftReply {
   citations          String[]
   recommendedActions Json        @default("[]") @map("recommended_actions")
   shouldEscalate     Boolean     @map("should_escalate")
+  escalationReason   String?     @map("escalation_reason")
   createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
   ticket             Ticket      @relation(fields: [ticketId], references: [ticketId], onDelete: Restrict)
@@ -431,6 +432,10 @@ model AgentRun {
   promptVersion    String?             @map("prompt_version")
   latencyMs        Int?                @map("latency_ms")
   tokenUsage       Json?               @map("token_usage")
+  /// Validated structured output returned by the model (after schema validation).
+  modelOutput      Json?               @map("model_output")
+  /// Number of model calls made in this run (includes repair retries).
+  attempts         Int                 @default(0)
   error            String?
   actor            String
   evalRunId        String?             @map("eval_run_id")

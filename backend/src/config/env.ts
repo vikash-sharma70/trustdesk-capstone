@@ -53,12 +53,51 @@ const envSchema = z.object({
 
   DATA_DIR: z.string().default('../data'),
   SEED_DEMO_PASSWORD: z.string().min(10).optional(),
+
+  // --- AI / LLM -----------------------------------------------------------
+  /** `gemini` (Google Gemini API) or `mock` (deterministic offline provider for tests/demos). */
+  LLM_PROVIDER: z.enum(['gemini', 'mock']).default('mock'),
+  GEMINI_API_KEY: z.string().min(10).optional(),
+  GEMINI_MODEL: z
+    .string()
+    .regex(/^[a-z0-9.-]+$/, 'GEMINI_MODEL must be a model id such as gemini-2.5-flash')
+    .default('gemini-2.5-flash'),
+  GEMINI_API_BASE_URL: z.url().default('https://generativelanguage.googleapis.com'),
+  /** Optional thinking budget (0 disables thinking on Flash models for lower latency). */
+  GEMINI_THINKING_BUDGET: z.coerce.number().int().min(0).max(24_576).optional(),
+  /** Timeout of a single model call. Timeouts are not retried (fail fast). */
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(25_000),
+  /** Retries for transient provider errors (429 / 5xx / network). */
+  LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  /** Maximum concurrent model calls per process (protects provider quotas). */
+  LLM_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(4),
+  /** Per-user limit for AI endpoints (triage / draft). */
+  AI_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  AI_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+  /** Number of knowledge documents retrieved as policy context. */
+  RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(10).default(4),
+  /** Business time zone used to turn ticket timestamps into calendar dates for policy windows. */
+  BUSINESS_TIMEZONE: z
+    .string()
+    .default('Asia/Kolkata')
+    .refine((tz) => {
+      try {
+        new Intl.DateTimeFormat('en-CA', { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, 'BUSINESS_TIMEZONE must be a valid IANA time zone'),
 });
 
 export type Env = z.infer<typeof envSchema>;
 
 function loadEnv(): Env {
-  const parsed = envSchema.safeParse(process.env);
+  // `KEY=` (as docker compose passes unset `${KEY:-}` values) means "not set", not "".
+  const defined = Object.fromEntries(
+    Object.entries(process.env).filter(([, value]) => value !== undefined && value !== ''),
+  );
+  const parsed = envSchema.safeParse(defined);
   if (!parsed.success) {
     const problems = parsed.error.issues
       .map((issue) => `  - ${issue.path.join('.')}: ${issue.message}`)
@@ -68,6 +107,9 @@ function loadEnv(): Env {
   const env = parsed.data;
   if (env.NODE_ENV === 'production' && /change-me/i.test(env.JWT_SECRET)) {
     throw new Error('Refusing to start in production with the placeholder JWT_SECRET');
+  }
+  if (env.LLM_PROVIDER === 'gemini' && !env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY is required when LLM_PROVIDER=gemini');
   }
   return env;
 }

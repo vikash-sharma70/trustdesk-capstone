@@ -6,8 +6,9 @@ import { env } from './config/env.js';
 import type { Container } from './container.js';
 import { authenticate, requireRole } from './middleware/authenticate.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
-import { createRateLimiter, type RateLimitOptions } from './middleware/rateLimit.js';
+import { createRateLimiter, userKey, type RateLimitOptions } from './middleware/rateLimit.js';
 import { resolveRequestId } from './middleware/requestId.js';
+import { createAgentRouter } from './modules/agent/agent.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCustomersRouter } from './modules/customers/customers.routes.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
@@ -22,6 +23,7 @@ export const APP_VERSION = process.env.npm_package_version ?? '1.0.0';
 export interface AppOptions {
   rateLimit?: RateLimitOptions;
   loginRateLimit?: RateLimitOptions;
+  aiRateLimit?: RateLimitOptions;
   corsOrigins?: string[];
 }
 
@@ -101,6 +103,21 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
     createKnowledgeRouter(container.knowledge, { requireAdmin: requireRole('admin') }),
   );
   api.use('/tools', createToolsRouter(container.tools));
+  api.use(
+    createAgentRouter({
+      triage: container.triage,
+      drafts: container.drafts,
+      queries: container.agentQueries,
+      aiLimiter: createRateLimiter({
+        ...(options.aiRateLimit ?? {
+          windowMs: env.AI_RATE_LIMIT_WINDOW_MS,
+          max: env.AI_RATE_LIMIT_MAX,
+        }),
+        message: 'Too many AI requests, please retry later',
+        keyGenerator: userKey,
+      }),
+    }),
+  );
 
   app.use(API_PREFIX, api);
 

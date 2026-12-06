@@ -98,6 +98,27 @@ export class KnowledgeService {
     return { query, results };
   }
 
+  /**
+   * Search used by the agent pipeline: a message without searchable terms simply yields no
+   * documents (the pipeline then escalates for lack of grounding) instead of an error.
+   */
+  async searchForAgent(query: string, options: SearchOptions): Promise<SearchRow[]> {
+    const tsQuery = buildTsQuery(query);
+    if (!tsQuery) return [];
+    return this.repository.search({ tsQuery, ...options });
+  }
+
+  /** Full documents (content and trust metadata), in the order requested. */
+  async getDocumentsByIds(docIds: string[]) {
+    if (docIds.length === 0) return [];
+    const docs = await this.repository.findByIds(docIds);
+    const byId = new Map(docs.map((doc) => [doc.docId, doc]));
+    return docIds.flatMap((id) => {
+      const doc = byId.get(id);
+      return doc ? [doc] : [];
+    });
+  }
+
   searchFromRequest(query: SearchQuery): Promise<SearchResponse> {
     return this.search(query.q, { limit: query.limit, includeUntrusted: query.include_untrusted });
   }

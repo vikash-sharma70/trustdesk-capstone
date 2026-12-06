@@ -73,3 +73,24 @@ export class RateLimitedError extends AppError {
     super(429, ErrorCode.RATE_LIMITED, message);
   }
 }
+
+/** The model provider failed (HTTP error, safety block, malformed or invalid output). */
+export class AiProviderError extends AppError {
+  constructor(message: string, details?: unknown) {
+    super(502, ErrorCode.AI_PROVIDER_ERROR, message, details);
+  }
+}
+
+/** The model provider did not answer within the configured timeout. */
+export class AiTimeoutError extends AppError {
+  constructor(message = 'The AI provider timed out', details?: unknown) {
+    super(504, ErrorCode.AI_PROVIDER_TIMEOUT, message, details);
+  }
+}
+
+/** The provider refused to answer for content-safety reasons (handled as a guardrail event). */
+export class AiContentBlockedError extends AiProviderError {
+  constructor(reason: string) {
+    super('The AI provider blocked the content', { reason });
+  }
+}

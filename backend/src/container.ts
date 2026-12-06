@@ -1,7 +1,16 @@
 import type { PrismaClient } from '@prisma/client';
+import type { LlmProvider } from './ai/llm.types.js';
+import { createLlmProvider } from './ai/providers/index.js';
+import { StructuredLlmClient } from './ai/structuredOutput.js';
 import { env } from './config/env.js';
 import { logger as rootLogger, type Logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
+import { Semaphore } from './lib/semaphore.js';
+import { AgentQueries } from './modules/agent/agent.queries.js';
+import { AgentRunsRepository } from './modules/agent/agentRuns.repository.js';
+import { DraftService } from './modules/agent/draft.service.js';
+import { PolicyRetriever } from './modules/agent/policyRetriever.js';
+import { TriageService } from './modules/agent/triage.service.js';
 import { AuthService, type AuthConfig } from './modules/auth/auth.service.js';
 import { CustomersService } from './modules/customers/customers.service.js';
 import { KnowledgeRepository } from './modules/knowledge/knowledge.repository.js';
@@ -14,8 +23,8 @@ import { SeedService } from './seed/seed.service.js';
 
 /**
  * Composition root: the single place where concrete dependencies are wired together.
- * Services receive collaborators through their constructors, so tests (and later the AI
- * provider adapter) can substitute implementations without touching business code.
+ * Services receive collaborators through their constructors, so tests can substitute
+ * implementations (e.g. a scripted LLM provider) without touching business code.
  */
 export interface Container {
   db: PrismaClient;
@@ -27,12 +36,20 @@ export interface Container {
   knowledge: KnowledgeService;
   tools: ToolsService;
   seed: SeedService;
+  llm: StructuredLlmClient;
+  triage: TriageService;
+  drafts: DraftService;
+  agentQueries: AgentQueries;
 }
 
 export interface ContainerOverrides {
   db?: PrismaClient;
   logger?: Logger;
   auth?: Partial<AuthConfig>;
+  llmProvider?: LlmProvider;
+  llmConcurrency?: number;
+  retrievalTopK?: number;
+  timeZone?: string;
 }
 
 export function createContainer(overrides: ContainerOverrides = {}): Container {
@@ -40,6 +57,37 @@ export function createContainer(overrides: ContainerOverrides = {}): Container {
   const logger = overrides.logger ?? rootLogger;
 
   const knowledge = new KnowledgeService(new KnowledgeRepository(db), logger);
+  const ticketsRepository = new TicketsRepository(db);
+  const tools = new ToolsService(db);
+  const timeZone = overrides.timeZone ?? env.BUSINESS_TIMEZONE;
+
+  // AI core: one provider and one concurrency gate shared by every agent service.
+  const llm = new StructuredLlmClient(
+    overrides.llmProvider ?? createLlmProvider(env),
+    new Semaphore(overrides.llmConcurrency ?? env.LLM_MAX_CONCURRENCY),
+  );
+  const runs = new AgentRunsRepository(db);
+  const retriever = new PolicyRetriever(knowledge, overrides.retrievalTopK ?? env.RETRIEVAL_TOP_K);
+  const triage = new TriageService({
+    db,
+    tickets: ticketsRepository,
+    runs,
+    retriever,
+    llm,
+    logger,
+    timeZone,
+  });
+  const drafts = new DraftService({
+    db,
+    tickets: ticketsRepository,
+    runs,
+    retriever,
+    llm,
+    tools,
+    triage,
+    logger,
+    timeZone,
+  });
 
   return {
     db,
@@ -53,9 +101,13 @@ export function createContainer(overrides: ContainerOverrides = {}): Container {
     }),
     customers: new CustomersService(db),
     orders: new OrdersService(db),
-    tickets: new TicketsService(db, new TicketsRepository(db)),
+    tickets: new TicketsService(db, ticketsRepository),
     knowledge,
-    tools: new ToolsService(db),
+    tools,
     seed: new SeedService(db, knowledge, logger),
+    llm,
+    triage,
+    drafts,
+    agentQueries: new AgentQueries(db, runs),
   };
 }

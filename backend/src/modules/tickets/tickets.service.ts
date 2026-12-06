@@ -28,7 +28,7 @@ export class TicketsService {
   async getTicket(ticketId: string): Promise<TicketDetailDto> {
     const ticket = await this.repository.findWithContext(ticketId);
     if (!ticket) throw new NotFoundError('Ticket', ticketId);
-    return toTicketDetailDto(ticket);
+    return toTicketDetailDto(ticket, await this.repository.latestAiHistory(ticketId));
   }
 
   /** Store an incoming ticket, linking customer and (optionally) one of their orders. */

@@ -37,6 +37,17 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       SEED_ON_START: ${SEED_ON_START:-true}
       SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-}
+      # AI provider: "gemini" (needs GEMINI_API_KEY) or "mock" (deterministic, offline)
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_THINKING_BUDGET: ${GEMINI_THINKING_BUDGET:-}
+      LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-25000}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-4}
+      AI_RATE_LIMIT_MAX: ${AI_RATE_LIMIT_MAX:-20}
+      RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-4}
+      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-Asia/Kolkata}
     ports:
       - '${API_PORT:-8080}:8080'
 

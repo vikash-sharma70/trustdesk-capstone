@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
-import type { TicketWithContext, TicketWithCustomer } from './tickets.mapper.js';
+import type { TicketAiHistory, TicketWithContext, TicketWithCustomer } from './tickets.mapper.js';
 import type { ListTicketsQuery } from './tickets.schemas.js';
 
 /**
@@ -35,6 +35,15 @@ export class TicketsRepository {
       where: { ticketId },
       include: { customer: true, order: { include: { items: true } } },
     });
+  }
+
+  /** Most recent triage result and draft (AI history shown on the ticket detail). */
+  async latestAiHistory(ticketId: string): Promise<TicketAiHistory> {
+    const [latestTriage, latestDraft] = await Promise.all([
+      this.db.triageResult.findFirst({ where: { ticketId }, orderBy: { createdAt: 'desc' } }),
+      this.db.draftReply.findFirst({ where: { ticketId }, orderBy: { createdAt: 'desc' } }),
+    ]);
+    return { latestTriage, latestDraft };
   }
 
   create(data: Prisma.TicketUncheckedCreateInput): Promise<TicketWithContext> {

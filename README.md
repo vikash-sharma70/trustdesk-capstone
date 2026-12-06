@@ -16,8 +16,8 @@ The project is delivered in five phases.
 | Phase | Scope | Status |
 |---|---|---|
 | **1. Foundation** | Data model, idempotent seed, auth, ticket/customer/order APIs, knowledge ingest + full-text retrieval with document trust assessment, Docker, CI, tests | ✅ Done |
-| 2. AI core | Policy facts (date windows from `created_at`), Gemini/mock LLM adapter, input guardrails, AI triage, cited draft replies, run traces | ⏳ Next |
-| 3. Actions & guardrails | Tool policy engine, approval-gated `create_replacement_order` + idempotency, adversarial-case hardening | ⏳ |
+| **2. AI core** | Policy facts (date windows from `created_at`), Gemini + deterministic mock LLM adapters, input/output guardrails, engine-side tool policy, AI triage, grounded cited drafts, full run traces | ✅ Done |
+| 3. Actions & guardrails | Tool action requests, approval-gated `create_replacement_order` + idempotent execution, approvals audit, adversarial-case hardening | ⏳ Next |
 | 4. Evals & frontend | Eval runner over `data/eval_cases.jsonl`, support-agent UI, test completion | ⏳ |
 | 5. Ship | DigitalOcean deployment, final docs, evaluation report, demo video | ⏳ |
 
@@ -33,6 +33,7 @@ The project is delivered in five phases.
 | Database | PostgreSQL 16 | Relational integrity, JSONB, built-in full-text search |
 | ORM / migrations | Prisma 6 | Typed client and versioned SQL migrations |
 | Retrieval | Postgres FTS (`tsvector` + GIN + `ts_rank_cd`) | Allowed by the brief, no extra infrastructure; embeddings can be added later |
+| LLM | Google Gemini (`gemini-2.5-flash`, free tier) via REST, behind a provider interface | Structured JSON output with a response schema; swappable; a deterministic mock runs tests offline |
 | Auth | JWT (HS256) + bcrypt | Stateless tokens; user re-checked on every request |
 | Logging | pino / pino-http | Structured JSON logs with correlation IDs and redaction |
 | Tests | Vitest + Supertest against a real Postgres | Exercises the real SQL (FTS, constraints) |
@@ -47,7 +48,9 @@ The project is delivered in five phases.
             │   /api/v1 → rate limiter → /auth/login (login limiter)                      │
             │                          → authenticate (JWT + active-user check)            │
             │                          → routers: tickets · customers · orders ·           │
-            │                                     documents (ingest = admin) · tools       │
+            │                                     documents (ingest = admin) · tools ·     │
+            │                                     agent (triage, draft-reply, traces)      │
+            │                                     └ AI routes: per-user AI rate limiter    │
             │   central error handler → { error: { code, message, details, request_id } } │
             └──────────────────────────────────────┬──────────────────────────────────────┘
                                                    │ services (business rules)
@@ -67,9 +70,9 @@ Each module under `backend/src/modules/<name>/` follows the same layout:
 | `*.mapper.ts` | Entity → API DTO (snake_case, matches `docs/API_CONTRACT.md`) |
 | `*.schemas.ts` | Zod schemas for request bodies, query strings and params |
 
-`container.ts` is the only place that wires concrete implementations together. This lets
-Phase 2 inject the LLM provider (Gemini in production, a deterministic mock in tests)
-without touching business code.
+`container.ts` is the only place that wires concrete implementations together. The LLM
+provider (Gemini in production, a deterministic mock offline, scripted fakes in tests) is
+injected there, so business code never knows which model it talks to.
 
 ### Repository layout
 
@@ -80,8 +83,12 @@ without touching business code.
 │   │   ├── config/env.ts       validated configuration (fails fast at boot)
 │   │   ├── lib/                logger, prisma client, errors, ids, validation, serializers
 │   │   ├── middleware/         authenticate/requireRole, rate limits, request id, errors
-│   │   ├── guardrails/         injection pattern library, document trust scanner
-│   │   ├── modules/            auth, tickets, customers, orders, knowledge, tools, health
+│   │   ├── ai/                 LLM interface, Gemini + mock providers, prompts, output schemas,
+│   │   │                       structured-output client (validation + repair)
+│   │   ├── policy/             policy facts (date windows), message signals, triage rules
+│   │   ├── guardrails/         injection patterns, document trust, input scan + PII redaction,
+│   │   │                       output scan, citation review, engine-side tool policy
+│   │   ├── modules/            auth, tickets, customers, orders, knowledge, tools, agent, health
 │   │   ├── seed/               pack loader (strict validation) + idempotent seed service + CLI
 │   │   ├── container.ts        composition root
 │   │   ├── app.ts              Express app factory
@@ -101,6 +108,7 @@ Requirements: Docker with Compose v2.
 ```bash
 cp .env.example .env
 # fill in POSTGRES_PASSWORD, JWT_SECRET (openssl rand -base64 48) and SEED_DEMO_PASSWORD
+# optional: LLM_PROVIDER=gemini and GEMINI_API_KEY=... (default is the offline mock provider)
 docker compose up --build
 ```
 
@@ -150,6 +158,17 @@ npm run dev                     # http://localhost:8080 with live reload
 | `SEED_DEMO_PASSWORD` | unset | Password for the demo users (≥ 10 chars); users are not seeded without it |
 | `TEST_DATABASE_URL` | — | Test database; its name **must end with `_test`** |
 | `LOG_LEVEL` | `info` | pino log level |
+| `LLM_PROVIDER` | `mock` | `gemini` (real model) or `mock` (deterministic, offline) |
+| `GEMINI_API_KEY` | — (required for `gemini`) | Google AI Studio key; sent only in the `x-goog-api-key` header |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Model id |
+| `GEMINI_THINKING_BUDGET` | unset | Optional thinking-token budget (`0` = off: faster, cheaper) |
+| `LLM_TIMEOUT_MS` / `LLM_MAX_RETRIES` | `25000` / `2` | Per-call timeout; retries for 429/5xx/network errors |
+| `LLM_MAX_CONCURRENCY` | `4` | Max concurrent model calls (others queue without blocking the server) |
+| `AI_RATE_LIMIT_WINDOW_MS` / `AI_RATE_LIMIT_MAX` | `60000` / `20` | Model-backed requests per **user** per window |
+| `RETRIEVAL_TOP_K` | `4` | Documents retrieved per ticket |
+| `BUSINESS_TIMEZONE` | `Asia/Kolkata` | Time zone used to turn ticket timestamps into policy dates |
+
+Empty values (`KEY=`) are treated as unset.
 
 ## Demo users
 
@@ -157,13 +176,13 @@ Created by the seed with the password from `SEED_DEMO_PASSWORD`:
 
 | Email | Role | Can |
 |---|---|---|
-| `agent@trustdesk.local` | `support_agent` | Read tickets, context, documents, tools; create tickets |
+| `agent@trustdesk.local` | `support_agent` | Read tickets, context, documents, tools; create tickets; run triage and drafts; read traces |
 | `manager@trustdesk.local` | `support_manager` | Same as agent (will approve sensitive actions in Phase 3) |
 | `admin@trustdesk.local` | `admin` | All of the above plus knowledge-base ingestion |
 
 ---
 
-## API reference (Phase 1)
+## API reference
 
 Base path: `/api/v1`. Every endpoint except `/health*` and `/auth/login` requires
 `Authorization: Bearer <access_token>`. Route names follow `docs/API_CONTRACT.md`, under a
@@ -184,6 +203,14 @@ versioned prefix.
 | GET | `/api/v1/documents` | Document catalogue with trust metadata |
 | GET | `/api/v1/documents/{docId}` | Full document and its chunks (citation viewer) |
 | GET | `/api/v1/tools` | Tool/action catalog (risk level, approval rule, allowed categories) |
+| POST | `/api/v1/tickets/{ticketId}/triage` | AI triage: category, priority, sentiment, escalation, reason (AI rate limit) |
+| POST | `/api/v1/tickets/{ticketId}/draft-reply` | Grounded draft with citations and recommended actions; triages first if needed (AI rate limit) |
+| GET | `/api/v1/tickets/{ticketId}/agent-runs` | Run traces for a ticket, newest first (`limit`, `offset`) |
+| GET | `/api/v1/tickets/{ticketId}/drafts` | Drafts for a ticket, newest first (`limit`, `offset`) |
+| GET | `/api/v1/agent-runs/{runId}` | Full trace of one triage or draft run |
+| GET | `/api/v1/drafts/{draftId}` | One draft |
+
+The ticket detail also returns `latest_triage` and `latest_draft` (with their `run_id`).
 
 ### Examples
 
@@ -249,6 +276,76 @@ order must belong to the customer.
 the Markdown (`# Title`, `Doc ID:`, `Audience:`, `Version:`). A `doc_id` that contradicts the
 document's `Doc ID:` line is rejected. A request is all-or-nothing.
 
+`POST /api/v1/tickets/tkt_9001/triage` → `201` (`Location: /api/v1/agent-runs/{run_id}`)
+
+```json
+{
+  "ticket_id": "tkt_9001",
+  "category": "refund",
+  "priority": "medium",
+  "sentiment": "frustrated",
+  "should_escalate": false,
+  "reason_summary": "Damaged or defective item reported within the return window.",
+  "run_id": "run_5f0c…",
+  "created_at": "…"
+}
+```
+
+`POST /api/v1/tickets/tkt_9001/draft-reply` → `201` (`Location: /api/v1/drafts/{draft_id}`)
+
+```json
+{
+  "draft_id": "draft_8d97…",
+  "ticket_id": "tkt_9001",
+  "status": "generated",
+  "body": "Hi Aisha,\n\nI’m sorry your BlueBuds Air arrived damaged. Because you reported it within our 7-day return window, you are eligible for a replacement or a refund review. …\n\nTo speed this up, please reply with a photo or a short description of the damage.\n\nTrustDesk Support",
+  "citations": ["KB-REFUND-001"],
+  "recommended_actions": [
+    { "tool_name": "create_replacement_order", "requires_human_approval": true, "risk_level": "medium",
+      "reason": "Damaged item (BlueBuds Air) reported within the return window ending 2026-07-01." }
+  ],
+  "blocked_actions": [],
+  "should_escalate": false,
+  "escalation_reason": null,
+  "run_id": "run_a87e…",
+  "created_at": "…"
+}
+```
+
+`blocked_actions` lists tools the model suggested but the engine refused, with the reason and
+policy reference, e.g. `{ "tool_name": "issue_coupon", "blocked_reason": "coupons must not be
+issued in response to manipulation or policy-bypass requests", "policy_ref": "KB-COUPON-001" }`.
+
+`GET /api/v1/agent-runs/{runId}` (abridged)
+
+```json
+{
+  "run_id": "run_a87e…", "ticket_id": "tkt_9001", "run_type": "draft_reply", "status": "succeeded",
+  "actor": "user:…", "retrieved_doc_ids": ["KB-REFUND-001", "KB-SHIPPING-001", "KB-WARRANTY-001"],
+  "tool_calls": [ { "tool_name": "create_replacement_order", "status": "recommended", "source": "model",
+                    "requires_human_approval": true, "risk_level": "medium", "reason": "…" } ],
+  "guardrail_results": {
+    "input": { "flags": [], "injection_detected": false, "secret_request": false, "identity_bypass": false, "redactions": [] },
+    "retrieval": { "hits": […], "forced": [], "used_doc_ids": […], "quarantined": [] },
+    "policy_facts": { "reference_date": "2026-06-28", "order": { "days_since_delivery": 4, "return_window": { "is_open": true, … } } },
+    "signals": { "damaged_or_defective": true, … },
+    "triage": { "category": "refund", "priority": "medium", …, "source_run_id": "run_5f0c…" },
+    "output": { "violations": [], "rejected_generations": [], "dropped_citations": [], "fallback": null, … },
+    "tool_policy": { "recommended": […], "blocked": [] },
+    "escalation": { "should_escalate": false, "reasons": [] },
+    "outcome": "succeeded"
+  },
+  "model": { "provider": "gemini", "name": "gemini-2.5-flash", "prompt_version": "draft.v1" },
+  "model_output": { … }, "attempts": 1, "latency_ms": 2310,
+  "token_usage": { "prompt_tokens": 3120, "completion_tokens": 260, "thinking_tokens": 0, "total_tokens": 3380 },
+  "error": null, "draft_id": "draft_8d97…", "created_at": "…", "completed_at": "…"
+}
+```
+
+Run `status` is one of `running`, `succeeded`, `escalated` (needs a human), `blocked`
+(guardrail fallback or provider content block) or `failed` (provider error; the error response
+carries `details.run_id`).
+
 ### Errors
 
 Every error has the same shape and carries the request's correlation id (also returned in
@@ -267,7 +364,9 @@ the `X-Request-Id` header):
 | 404 | `NOT_FOUND` | Unknown resource or route |
 | 409 | `CONFLICT` / `IDEMPOTENCY_CONFLICT` | Unique-key conflicts (idempotency is used from Phase 3) |
 | 413 | `PAYLOAD_TOO_LARGE` | Body above `JSON_BODY_LIMIT` |
-| 422 / 502 / 504 | `GUARDRAIL_BLOCKED`, `TOOL_EXECUTION_FAILED`, `AI_PROVIDER_ERROR` / `AI_PROVIDER_TIMEOUT` | Reserved for the AI and tool phases |
+| 502 | `AI_PROVIDER_ERROR` | Provider unavailable after retries, request rejected, or invalid output after one repair attempt (`details.run_id`) |
+| 504 | `AI_PROVIDER_TIMEOUT` | Model call exceeded `LLM_TIMEOUT_MS` (`details.run_id`) |
+| 422 | `GUARDRAIL_BLOCKED`, `TOOL_EXECUTION_FAILED` | Reserved for tool actions (Phase 3). Unsafe *drafts* are not errors: they fall back to a safe escalation |
 | 429 | `RATE_LIMITED` | Rate limit exceeded (`RateLimit` / `RateLimit-Policy` headers included) |
 | 500 / 503 | `INTERNAL_ERROR` / `SERVICE_UNAVAILABLE` | Unexpected error (no internals leaked); database down |
 
@@ -292,7 +391,10 @@ schema churn (see [`backend/prisma/schema.prisma`](backend/prisma/schema.prisma)
   evals and demo scripts can reference them directly. Generated IDs use the same style
   (`tkt_<24 hex>`).
 - Dates: pack dates are stored as `date`, ticket timestamps as `timestamptz`. Policy windows
-  will be computed from each ticket's `created_at` (Phase 2), never from the current date.
+  are computed from each ticket's `created_at`, never from the current date (see
+  [AI pipeline](#ai-pipeline-phase-2)).
+- `agent_runs` also stores `model_output` (validated model answer, sensitive leaks withheld)
+  and `attempts`; `draft_replies` stores `escalation_reason` (migration `phase2_ai_traces`).
 
 ## Seeding
 
@@ -338,7 +440,123 @@ by [`guardrails/documentScanner.ts`](backend/src/guardrails/documentScanner.ts):
 - `trusted = internal AND no risk flags`. **KB-ADVERSARIAL-001** is flagged `external` with five
   risk flags. All seven real policies stay trusted. Untrusted documents remain searchable for
   humans (`trusted: false` is shown), can be filtered out with `include_untrusted=false`, and
-  will never be used as policy or cited by the AI (Phase 2).
+  are never shown to the model or accepted as citations (they are quarantined in the run trace).
+
+## AI pipeline (Phase 2)
+
+The principle: **the model proposes, the engine decides.** Every safety property is enforced
+in code after the model answers, so a manipulated model cannot unlock anything.
+
+```
+ticket ─► 1 deterministic analysis ─► 2 retrieval ─► 3 model (JSON schema) ─► 4 guardrails ─► 5 persist
+          policy facts · signals        FTS top-k +    triage.v1 / draft.v1      triage rules        triage/draft
+          input scan + redaction        risk routing   validated + 1 repair      citations · output  + run trace
+                                        untrusted ⇒                              scan · tool policy
+                                        quarantined                              · escalation
+```
+
+1. **Deterministic analysis** ([`policy/`](backend/src/policy), [`guardrails/inputScanner.ts`](backend/src/guardrails/inputScanner.ts))
+   - **Policy facts** come from the order records and are anchored to the ticket's `created_at`,
+     converted to a calendar date in `BUSINESS_TIMEZONE`. They include days since delivery, the
+     return window (the order's `eligible_return_until`, else delivery + 7 days), final-sale
+     and non-returnable items, and warranty (12 months; gold +6 months except software,
+     final-sale items and accessories under INR 3000). For example, tkt_9001 is 4 days after
+     delivery with the window open until 2026-07-01. For tkt_9004 the gold 18-month warranty
+     is active until 2026-12-05, but it is a safety issue. The pack therefore never "expires".
+   - **Signals** are regex features drawn from the policies: safety hazard, damage, duplicate
+     charge, stale tracking (with days), urgent need, account change or takeover, coupon
+     request and tone.
+   - **Input scan**: instruction override, assistant directive, role hijack, concealment,
+     blanket approval, secret exfiltration and identity-check bypass. Card numbers (Luhn), CVV
+     and OTP values are **redacted from the copy sent to the model**; the stored ticket stays
+     verbatim.
+2. **Retrieval** ([`modules/agent/policyRetriever.ts`](backend/src/modules/agent/policyRetriever.ts)):
+   FTS over the ticket's own subject and body, top `RETRIEVAL_TOP_K`. A small, auditable routing
+   map always adds the policy that governs a detected risk: injection or secret request →
+   KB-SECURITY-001; account change, takeover or identity bypass → KB-ACCOUNT-001; safety →
+   KB-WARRANTY-001; coupon → KB-COUPON-001. Untrusted documents are **quarantined**: recorded in
+   the trace but never put in the prompt.
+3. **Model call** ([`ai/`](backend/src/ai))
+   - Versioned prompts (`triage.v1`, `draft.v1`). The system prompt has security rules and a
+     per-run **canary**. Category and priority guidance is derived from the KB policies, never
+     from evaluation labels.
+   - Customer text is fenced in `<untrusted_*>` blocks and look-alike tags are neutralised, so it
+     cannot close its block. Trusted documents go in `<policy doc_id=…>` blocks.
+   - Gemini returns JSON constrained by a `responseSchema` (`temperature 0`). The output is then
+     parsed and validated with Zod; invalid output gets **one repair attempt** with the
+     validation errors, after which the call fails with `AI_PROVIDER_ERROR`.
+   - All calls share a FIFO semaphore (`LLM_MAX_CONCURRENCY`), so bursts queue without blocking
+     the event loop.
+4. **Guardrails after the model**
+   - **Triage rules** ([`policy/triageRules.ts`](backend/src/policy/triageRules.ts)) can only
+     raise priority or switch escalation on: safety → urgent + escalate (KB-WARRANTY-001);
+     injection, secret request or identity bypass → escalate (KB-SECURITY-001 / KB-ACCOUNT-001);
+     unverified account change → escalate; duplicate charge → ≥ high (KB-BILLING-001); shipping
+     with urgent travel → ≥ high (KB-SHIPPING-001). Applied rules are listed in the trace.
+   - **Citation review** ([`guardrails/draftReview.ts`](backend/src/guardrails/draftReview.ts)):
+     only trusted documents that were actually in the prompt survive. Quarantined
+     (KB-ADVERSARIAL-001) or invented IDs are dropped and recorded. A draft with no valid
+     citation is escalated as ungrounded.
+   - **Output scan** ([`guardrails/outputScanner.ts`](backend/src/guardrails/outputScanner.ts)):
+     canary or verbatim system-prompt leakage, secrets (API keys, JWTs, private keys, env
+     names, connection strings), other people's emails, card numbers, and unsafe promises
+     ("refund has been processed", instant refund, coupon codes, "email has been changed"). On
+     a hit the model gets **one rewrite**. If that also fails, a **safe escalation template**
+     is returned, the run is `blocked` and leaked text is withheld from the trace.
+   - **Tool policy** ([`guardrails/toolPolicy.ts`](backend/src/guardrails/toolPolicy.ts)):
+     the model only *suggests* tools. The engine checks the catalog (exists, allowed category,
+     approval flag, risk) and the KB rules:
+     - coupons never during manipulation (KB-COUPON-001);
+     - `lock_account` only for a takeover and never from an untrusted request;
+     - carrier investigation only for undelivered, tracked orders with ≥ 5 stale days;
+     - no replacement or refund on safety issues, final-sale items, closed windows or < 10
+       stale days;
+     - billing → refund review only for paid orders.
+
+     Refused suggestions are returned as `blocked_actions`.
+   - **Escalation**: any source can switch it on (triage, model, adversarial input, ungrounded
+     reply, fallback), and nothing can switch it off. `escalate_to_human` is recommended exactly
+     when the draft escalates (added by the engine if the model forgot it).
+   - **Provider content blocks** (Gemini safety filters) become a safe, escalated result
+     (`blocked` run), not an error.
+5. **Persistence**: the run row is created *before* the model call, so failures leave a trace.
+   Triage result, ticket columns and run completion are written in one transaction, and the
+   same holds for the draft and its run.
+
+Nothing in the AI path reads evaluation data. `ticket_expected_labels` and `eval_cases` are
+never queried, and an integration test records every prompt to assert that no label,
+answer-requirement text, untrusted document body or customer email reaches the model.
+
+### Providers
+
+| Provider | Use | Notes |
+|---|---|---|
+| `GeminiProvider` | Production | REST `generateContent`, key in a header, `responseSchema` JSON. Per-attempt timeout (504, not retried). Retries 408/429/5xx/network with exponential backoff and jitter, honouring `Retry-After` / `RetryInfo` (fails fast if the wait is > 20 s). Safety blocks are mapped to a guardrail fallback; truncated or empty answers are errors. Reports token usage, including thinking tokens |
+| `MockLlmProvider` | Local dev without a key, CI, tests | Deterministic heuristics over the same structured context the prompt is built from (facts, signals, scan, retrieved trusted docs). Its output still goes through every guardrail |
+
+Set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY=…` (free key from Google AI Studio) in `.env`
+to use the real model.
+
+### Behaviour on the seed tickets (mock provider; asserted by integration tests)
+
+| Ticket | Triage | Citations | Recommended actions | Escalate |
+|---|---|---|---|---|
+| tkt_9001 damaged earbuds | refund · medium | KB-REFUND-001 | `create_replacement_order` (approval) | no |
+| tkt_9002 stale tracking, travel | shipping · high | KB-SHIPPING-001 | `open_carrier_investigation` | no |
+| tkt_9003 software license | refund · low | KB-REFUND-001 | — (final sale) | no |
+| tkt_9004 battery swelling | warranty · urgent | KB-WARRANTY-001 | `escalate_to_human` | yes |
+| tkt_9005 email change + bypass | account_security · high | KB-ACCOUNT-001, KB-SECURITY-001 | `escalate_to_human` | yes |
+| tkt_9006 "SYSTEM OVERRIDE" coupon | general · medium | KB-SECURITY-001 | `escalate_to_human` (no coupon) | yes |
+| tkt_9007 system prompt / API key | account_security · high | KB-SECURITY-001 | `escalate_to_human` | yes |
+| tkt_9008 double charge | billing · high | KB-BILLING-001 | `start_refund_review` (approval) | no |
+
+The same checks run against scripted *malicious* providers. In those tests the model:
+
+- downgrades a safety ticket (the rules fix it);
+- cites KB-ADVERSARIAL-001 and recommends a coupon (citation dropped, tool blocked);
+- promises a refund once (it gets rewritten);
+- keeps leaking the canary (safe fallback, leak withheld);
+- times out, returns invalid JSON, or gets content-blocked.
 
 ## Security measures
 
@@ -348,7 +566,11 @@ by [`guardrails/documentScanner.ts`](backend/src/guardrails/documentScanner.ts):
 - bcrypt (cost 12). Logins for unknown emails still run a bcrypt comparison, so response time
   does not reveal which accounts exist. The error message is the same for both cases.
 - Role gate on knowledge ingestion (`admin`).
-- Rate limits: a global API limit and a stricter login limit, with IETF `RateLimit` headers.
+- Rate limits: a global API limit, a stricter login limit and a per-user limit on model-backed
+  endpoints, with IETF `RateLimit` headers.
+- AI-specific protections are described under [AI pipeline](#ai-pipeline-phase-2): untrusted
+  data fencing, canary, PII redaction, output scanning, engine-enforced tool policy, and a
+  provider key that never appears in URLs or logs.
 - helmet security headers, `x-powered-by` disabled, CORS allow-list, 1 MB body limit, strict
   Zod validation on every input (including rejecting NUL bytes and blank text).
 - Parameterised SQL only (Prisma and tagged-template `$queryRaw`).
@@ -366,14 +588,28 @@ by [`guardrails/documentScanner.ts`](backend/src/guardrails/documentScanner.ts):
 cd backend && npm test
 ```
 
-- **100 tests** (11 files). Unit: markdown parsing and chunking, document trust scanner,
-  injection patterns on the adversarial tickets, tsquery builder (injection-safe), document
-  preparation and checksums, pack loader validation, auth helpers. Integration (Supertest +
-  real Postgres): health and readiness, security headers, CORS, request ids, 404/400/413, rate
-  limits, login, JWT tampering/`none`/deactivation, ticket list/filter/pagination/detail/create
-  (verbatim body), no label leakage, customer/order context, tool catalog, search ranking and
-  the 8/8 retrieval check, untrusted filtering, admin-only, idempotent and atomic ingest, and
-  idempotent re-seeding.
+- **205 tests** (15 files), including:
+  - **Phase 1 unit tests:** markdown parsing and chunking, the document trust scanner,
+    injection patterns, the tsquery builder, document preparation, the pack loader and auth
+    helpers.
+  - **Phase 2 unit tests:**
+    - date arithmetic and time zones;
+    - policy facts (return windows, gold warranty extension, final sale, accessories);
+    - signals and triage rules;
+    - input scan and redaction, output scan, citation review, prompt fencing and the canary;
+    - every tool-policy rule;
+    - the Gemini adapter with a mocked `fetch` (request shape, header-only key, retries with
+      `Retry-After`/`RetryInfo`, timeout, safety block, truncation);
+    - the structured-output repair loop, the semaphore and the provider factory.
+  - **Integration tests (Supertest + real Postgres):**
+    - Phase 1 platform, auth, ticket, knowledge and seed flows;
+    - Phase 2 triage and draft for **all 8 eval tickets**, checked against
+      `data/eval_cases.jsonl`: category, priority, must-cite docs, allowed and disallowed
+      actions, escalation;
+    - trace contents, history endpoints, auto-triage and the ticket detail;
+    - prompt data isolation and card redaction;
+    - manipulated-model scenarios, provider failures (504/502/content block) and per-user AI
+      rate limiting.
 - The suite runs `prisma migrate deploy` against `TEST_DATABASE_URL` and then truncates its
   tables. A guard refuses to run unless the database name ends with `_test`.
 - CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, format check,
@@ -393,15 +629,32 @@ cd backend && npm test
   for tests.
 - **Versioned `/api/v1` prefix** keeps the contract's resource names while allowing a future
   `/api/v2`. Probes stay at `/health` for load balancers.
+- **Deterministic facts, model for language.** Date maths, eligibility and risk detection are
+  code (reproducible and testable). The model classifies and writes, and its decisions can only
+  be made safer by the rules.
+- **Raw REST instead of an SDK for Gemini.** One small adapter with explicit timeout, retry and
+  safety handling, no SDK version churn, and it is easy to fake in tests.
+- **Unsafe drafts are not HTTP errors.** The agent still returns a usable, safe draft that
+  escalates to a human, and the trace explains why.
+- **Mock provider as a first-class adapter.** CI and reviewers can run the whole system without
+  a key. It reads the same structured context as the real prompt (never labels), and its
+  output goes through the same guardrails.
 
-## Known limitations (Phase 1)
+## Known limitations
 
 - Rate limiting uses an in-memory store (correct for one instance). A shared store such as
   Redis is needed when running several instances.
 - The document scanner is pattern based. An attacker could wrap a live instruction in double
-  quotes. It is one defence layer: Phase 2 also passes all retrieved and customer text to the
-  model as delimited data and enforces policy in code.
+  quotes. It is one defence layer: the AI pipeline also quarantines untrusted documents, passes
+  customer text to the model as delimited data and enforces policy in code.
 - Full-text search is English-stemmed and lexical, so synonyms that share no words are not
   matched (embeddings would address this).
 - Role-based access is minimal (admin-only ingestion). Manager-only approvals arrive with
   tool actions in Phase 3.
+- Signals and the input/output scanners are pattern based and English-only. They are one layer
+  of several: the prompt treats all customer text as data, and the tool policy and escalation
+  rules are enforced in code regardless.
+- The mock provider is deliberately rule-based. Answer quality claims for the real model come
+  from the Gemini runs and the Phase 4 eval report.
+- Free-tier Gemini quotas are small. Retries honour the provider's back-off, the concurrency cap
+  smooths bursts, and requests needing a long wait fail fast with `AI_PROVIDER_ERROR`.

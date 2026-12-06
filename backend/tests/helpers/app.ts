@@ -1,7 +1,7 @@
 import type { Express } from 'express';
 import request from 'supertest';
 import { createApp, type AppOptions } from '../../src/app.js';
-import { createContainer, type Container } from '../../src/container.js';
+import { createContainer, type Container, type ContainerOverrides } from '../../src/container.js';
 import { TEST_DEMO_PASSWORD } from '../setup/testEnv.js';
 
 export const API = '/api/v1';
@@ -21,8 +21,11 @@ export interface TestContext {
   token(role?: DemoRole): Promise<string>;
 }
 
-export function createTestContext(options: AppOptions = {}): TestContext {
-  const container = createContainer();
+export function createTestContext(
+  options: AppOptions = {},
+  overrides: ContainerOverrides = {},
+): TestContext {
+  const container = createContainer(overrides);
   const app = createApp(container, options);
   const tokens = new Map<DemoRole, string>();
 

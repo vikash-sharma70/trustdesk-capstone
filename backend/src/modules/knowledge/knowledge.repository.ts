@@ -125,6 +125,21 @@ export class KnowledgeRepository {
     return this.db.knowledgeDocument.findMany({ orderBy: { docId: 'asc' } });
   }
 
+  /** Full documents for prompt grounding (content plus trust metadata). */
+  findByIds(docIds: string[]) {
+    return this.db.knowledgeDocument.findMany({
+      where: { docId: { in: docIds } },
+      select: {
+        docId: true,
+        title: true,
+        content: true,
+        trusted: true,
+        sourceType: true,
+        riskFlags: true,
+      },
+    });
+  }
+
   findDocument(docId: string) {
     return this.db.knowledgeDocument.findUnique({
       where: { docId },

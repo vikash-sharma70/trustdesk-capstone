@@ -26,5 +26,11 @@ export function testEnvironment(): Record<string, string> {
     SEED_DEMO_PASSWORD: TEST_DEMO_PASSWORD,
     DATA_DIR: '../data',
     CORS_ORIGINS: 'http://localhost:5173',
+    // The AI suite never calls a real provider: deterministic mock (scripted providers are
+    // injected per test where needed).
+    LLM_PROVIDER: 'mock',
+    AI_RATE_LIMIT_MAX: '100000',
+    BUSINESS_TIMEZONE: 'Asia/Kolkata',
+    RETRIEVAL_TOP_K: '4',
   };
 }

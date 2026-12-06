@@ -1,7 +1,7 @@
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { ForbiddenError, UnauthenticatedError } from '../lib/errors.js';
 import type { AuthService } from '../modules/auth/auth.service.js';
-import type { UserRole } from '../modules/auth/auth.types.js';
+import type { AuthUser, UserRole } from '../modules/auth/auth.types.js';
 
 /**
  * Requires a valid `Authorization: Bearer <token>` header. The token is verified and
@@ -30,4 +30,10 @@ export function requireRole(...roles: UserRole[]): RequestHandler {
     if (!allowed.has(req.user.role)) throw new ForbiddenError();
     next();
   };
+}
+
+/** The authenticated user of a request (routes behind `authenticate` only). */
+export function currentUser(req: Request): AuthUser {
+  if (!req.user) throw new UnauthenticatedError();
+  return req.user;
 }
