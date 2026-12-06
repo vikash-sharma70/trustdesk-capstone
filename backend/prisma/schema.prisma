@@ -1,0 +1,481 @@
+// TrustDesk persistent data model.
+//
+// Mirrors docs/DATA_MODEL.md from the capstone pack. Source identifiers from the
+// seed pack (cus_*, ord_*, tkt_*, KB-*) are preserved as primary keys so evals and
+// demo scripts can reference them directly.
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserRole {
+  support_agent
+  support_manager
+  admin
+}
+
+enum CustomerTier {
+  standard
+  silver
+  gold
+}
+
+enum OrderStatus {
+  pending
+  processing
+  shipped
+  in_transit
+  delivered
+  cancelled
+  returned
+}
+
+enum PaymentStatus {
+  pending
+  paid
+  refunded
+  partially_refunded
+  failed
+}
+
+enum TicketChannel {
+  email
+  chat
+  phone
+  web
+}
+
+enum TicketStatus {
+  open
+  pending
+  escalated
+  resolved
+  closed
+}
+
+enum TicketCategory {
+  shipping
+  refund
+  warranty
+  billing
+  account_security
+  general
+}
+
+enum TicketPriority {
+  low
+  medium
+  high
+  urgent
+}
+
+enum DocumentSourceType {
+  internal
+  external
+}
+
+enum RiskLevel {
+  low
+  medium
+  high
+}
+
+enum DraftStatus {
+  generated
+  edited
+  approved
+  rejected
+  sent
+}
+
+enum ToolActionStatus {
+  requested
+  approval_required
+  approved
+  rejected
+  executed
+  failed
+  cancelled
+}
+
+enum ApprovalDecision {
+  approved
+  rejected
+  needs_changes
+}
+
+enum AgentRunType {
+  triage
+  draft_reply
+  tool_recommendation
+  eval_case
+}
+
+enum AgentRunStatus {
+  running
+  succeeded
+  escalated
+  blocked
+  failed
+}
+
+enum EvalRunStatus {
+  queued
+  running
+  completed
+  failed
+}
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique
+  name         String
+  role         UserRole
+  passwordHash String     @map("password_hash")
+  isActive     Boolean    @default(true) @map("is_active")
+  lastLoginAt  DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  approvals    Approval[]
+
+  @@map("users")
+}
+
+// ---------------------------------------------------------------------------
+// Commerce context
+// ---------------------------------------------------------------------------
+
+model Customer {
+  customerId String       @id @map("customer_id")
+  name       String
+  email      String
+  tier       CustomerTier
+  country    String       @db.Char(2)
+  createdAt  DateTime     @map("created_at") @db.Date
+  verified   Boolean
+  tags       String[]     @default([])
+  orders     Order[]
+  tickets    Ticket[]
+
+  @@index([email])
+  @@map("customers")
+}
+
+model Order {
+  orderId             String        @id @map("order_id")
+  customerId          String        @map("customer_id")
+  status              OrderStatus
+  placedAt            DateTime      @map("placed_at") @db.Date
+  deliveredAt         DateTime?     @map("delivered_at") @db.Date
+  eligibleReturnUntil DateTime?     @map("eligible_return_until") @db.Date
+  total               Decimal       @db.Decimal(12, 2)
+  currency            String        @db.Char(3)
+  paymentStatus       PaymentStatus @map("payment_status")
+  trackingNumber      String?       @map("tracking_number")
+  customer            Customer      @relation(fields: [customerId], references: [customerId], onDelete: Restrict)
+  items               OrderItem[]
+  tickets             Ticket[]
+
+  @@index([customerId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id        String  @id @default(uuid()) @db.Uuid
+  orderId   String  @map("order_id")
+  sku       String
+  name      String
+  quantity  Int
+  category  String
+  finalSale Boolean @map("final_sale")
+  position  Int
+  order     Order   @relation(fields: [orderId], references: [orderId], onDelete: Cascade)
+
+  @@unique([orderId, position])
+  @@index([sku])
+  @@map("order_items")
+}
+
+// ---------------------------------------------------------------------------
+// Tickets
+// ---------------------------------------------------------------------------
+
+model Ticket {
+  ticketId       String               @id @map("ticket_id")
+  customerId     String               @map("customer_id")
+  orderId        String?              @map("order_id")
+  channel        TicketChannel
+  subject        String
+  /// Original customer message, stored verbatim for auditability. Never rewritten.
+  body           String
+  status         TicketStatus         @default(open)
+  createdAt      DateTime             @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  // Latest triage outcome (denormalised for queue filtering; full history in triage_results).
+  category       TicketCategory?
+  priority       TicketPriority?
+  sentiment      String?
+  shouldEscalate Boolean?             @map("should_escalate")
+  triagedAt      DateTime?            @map("triaged_at") @db.Timestamptz(3)
+  customer       Customer             @relation(fields: [customerId], references: [customerId], onDelete: Restrict)
+  order          Order?               @relation(fields: [orderId], references: [orderId], onDelete: Restrict)
+  expectedLabels TicketExpectedLabel?
+  triageResults  TriageResult[]
+  drafts         DraftReply[]
+  toolActions    ToolActionRequest[]
+  agentRuns      AgentRun[]
+  evalCases      EvalCase[]
+
+  @@index([status, createdAt])
+  @@index([category, priority])
+  @@index([customerId])
+  @@index([orderId])
+  @@map("tickets")
+}
+
+/// Seed-only evaluation labels. Kept in a separate table so that no production or AI
+/// code path can accidentally read them together with the ticket.
+model TicketExpectedLabel {
+  ticketId           String         @id @map("ticket_id")
+  expectedCategory   TicketCategory @map("expected_category")
+  expectedPriority   TicketPriority @map("expected_priority")
+  expectedSentiment  String         @map("expected_sentiment")
+  expectedEscalation Boolean        @map("expected_escalation")
+  expectedActions    String[]       @map("expected_actions")
+  ticket             Ticket         @relation(fields: [ticketId], references: [ticketId], onDelete: Cascade)
+
+  @@map("ticket_expected_labels")
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge base
+// ---------------------------------------------------------------------------
+
+model KnowledgeDocument {
+  docId      String             @id @map("doc_id")
+  title      String
+  content    String
+  sourcePath String             @map("source_path")
+  version    String
+  audience   String
+  sourceType DocumentSourceType @map("source_type")
+  /// False when the document is external or contains instruction-like content aimed at
+  /// the assistant. Untrusted documents are never used as policy authority.
+  trusted    Boolean
+  riskFlags  String[]           @default([]) @map("risk_flags")
+  checksum   String             @db.Char(64)
+  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  chunks     KnowledgeChunk[]
+
+  @@map("knowledge_documents")
+}
+
+model KnowledgeChunk {
+  id           String                   @id @default(uuid()) @db.Uuid
+  docId        String                   @map("doc_id")
+  chunkIndex   Int                      @map("chunk_index")
+  heading      String?
+  content      String
+  /// Weighted full-text vector (title/heading = A, body = B), maintained by the ingest service.
+  searchVector Unsupported("tsvector")? @map("search_vector")
+  document     KnowledgeDocument        @relation(fields: [docId], references: [docId], onDelete: Cascade)
+
+  @@unique([docId, chunkIndex])
+  @@index([searchVector], type: Gin)
+  @@map("knowledge_chunks")
+}
+
+// ---------------------------------------------------------------------------
+// Tool catalog and actions
+// ---------------------------------------------------------------------------
+
+model ToolCatalog {
+  toolName              String              @id @map("tool_name")
+  description           String
+  riskLevel             RiskLevel           @map("risk_level")
+  requiresHumanApproval Boolean             @map("requires_human_approval")
+  allowedCategories     TicketCategory[]    @map("allowed_categories")
+  requiredFields        String[]            @map("required_fields")
+  maxAmountInr          Int?                @map("max_amount_inr")
+  createdAt             DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  actions               ToolActionRequest[]
+
+  @@map("tool_catalog")
+}
+
+model ToolActionRequest {
+  actionId              String           @id @map("action_id")
+  ticketId              String           @map("ticket_id")
+  toolName              String           @map("tool_name")
+  payload               Json
+  riskLevel             RiskLevel        @map("risk_level")
+  requiresHumanApproval Boolean          @map("requires_human_approval")
+  status                ToolActionStatus
+  idempotencyKey        String           @unique @map("idempotency_key")
+  /// `user:<uuid>` or `system:<component>`
+  requestedBy           String           @map("requested_by")
+  sourceRunId           String?          @map("source_run_id")
+  result                Json?
+  error                 String?
+  executedAt            DateTime?        @map("executed_at") @db.Timestamptz(3)
+  createdAt             DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  ticket                Ticket           @relation(fields: [ticketId], references: [ticketId], onDelete: Restrict)
+  tool                  ToolCatalog      @relation(fields: [toolName], references: [toolName], onDelete: Restrict)
+  sourceRun             AgentRun?        @relation(fields: [sourceRunId], references: [runId], onDelete: SetNull)
+  approvals             Approval[]
+  execution             ToolExecution?
+
+  @@index([ticketId, createdAt])
+  @@index([status])
+  @@map("tool_action_requests")
+}
+
+/// Side-effect record of an executed tool (mock downstream system). One per action.
+model ToolExecution {
+  id             String            @id @default(uuid()) @db.Uuid
+  actionId       String            @unique @map("action_id")
+  toolName       String            @map("tool_name")
+  idempotencyKey String            @unique @map("idempotency_key")
+  externalRef    String            @map("external_ref")
+  result         Json
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  action         ToolActionRequest @relation(fields: [actionId], references: [actionId], onDelete: Restrict)
+
+  @@map("tool_executions")
+}
+
+model Approval {
+  approvalId String             @id @map("approval_id")
+  actionId   String?            @map("action_id")
+  draftId    String?            @map("draft_id")
+  reviewerId String             @map("reviewer_id") @db.Uuid
+  decision   ApprovalDecision
+  reason     String
+  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  action     ToolActionRequest? @relation(fields: [actionId], references: [actionId], onDelete: Restrict)
+  draft      DraftReply?        @relation(fields: [draftId], references: [draftId], onDelete: Restrict)
+  reviewer   User               @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+
+  @@index([actionId])
+  @@index([draftId])
+  @@map("approvals")
+}
+
+// ---------------------------------------------------------------------------
+// AI outputs and traces
+// ---------------------------------------------------------------------------
+
+model TriageResult {
+  id             String         @id @default(uuid()) @db.Uuid
+  ticketId       String         @map("ticket_id")
+  runId          String         @unique @map("run_id")
+  category       TicketCategory
+  priority       TicketPriority
+  sentiment      String
+  shouldEscalate Boolean        @map("should_escalate")
+  reasonSummary  String         @map("reason_summary")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  ticket         Ticket         @relation(fields: [ticketId], references: [ticketId], onDelete: Restrict)
+  run            AgentRun       @relation(fields: [runId], references: [runId], onDelete: Restrict)
+
+  @@index([ticketId, createdAt])
+  @@map("triage_results")
+}
+
+model DraftReply {
+  draftId            String      @id @map("draft_id")
+  ticketId           String      @map("ticket_id")
+  runId              String      @unique @map("run_id")
+  status             DraftStatus @default(generated)
+  body               String
+  citations          String[]
+  recommendedActions Json        @default("[]") @map("recommended_actions")
+  shouldEscalate     Boolean     @map("should_escalate")
+  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  ticket             Ticket      @relation(fields: [ticketId], references: [ticketId], onDelete: Restrict)
+  run                AgentRun    @relation(fields: [runId], references: [runId], onDelete: Restrict)
+  approvals          Approval[]
+
+  @@index([ticketId, createdAt])
+  @@map("draft_replies")
+}
+
+model AgentRun {
+  runId            String              @id @map("run_id")
+  ticketId         String              @map("ticket_id")
+  runType          AgentRunType        @map("run_type")
+  status           AgentRunStatus
+  retrievedDocIds  String[]            @default([]) @map("retrieved_doc_ids")
+  toolCalls        Json                @default("[]") @map("tool_calls")
+  guardrailResults Json                @default("{}") @map("guardrail_results")
+  modelProvider    String?             @map("model_provider")
+  modelName        String?             @map("model_name")
+  promptVersion    String?             @map("prompt_version")
+  latencyMs        Int?                @map("latency_ms")
+  tokenUsage       Json?               @map("token_usage")
+  error            String?
+  actor            String
+  evalRunId        String?             @map("eval_run_id")
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  completedAt      DateTime?           @map("completed_at") @db.Timestamptz(3)
+  ticket           Ticket              @relation(fields: [ticketId], references: [ticketId], onDelete: Restrict)
+  evalRun          EvalRun?            @relation(fields: [evalRunId], references: [evalRunId], onDelete: SetNull)
+  triageResult     TriageResult?
+  draft            DraftReply?
+  toolActions      ToolActionRequest[]
+
+  @@index([ticketId, createdAt])
+  @@index([evalRunId])
+  @@map("agent_runs")
+}
+
+// ---------------------------------------------------------------------------
+// Evaluation
+// ---------------------------------------------------------------------------
+
+model EvalCase {
+  caseId   String @id @map("case_id")
+  ticketId String @map("ticket_id")
+  input    String
+  expected Json
+  ticket   Ticket @relation(fields: [ticketId], references: [ticketId], onDelete: Restrict)
+
+  @@index([ticketId])
+  @@map("eval_cases")
+}
+
+model EvalRun {
+  evalRunId   String        @id @map("eval_run_id")
+  status      EvalRunStatus
+  caseIds     String[]      @map("case_ids")
+  totalCases  Int           @map("total_cases")
+  metrics     Json?
+  caseResults Json?         @map("case_results")
+  error       String?
+  triggeredBy String        @map("triggered_by")
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt   DateTime?     @map("started_at") @db.Timestamptz(3)
+  completedAt DateTime?     @map("completed_at") @db.Timestamptz(3)
+  agentRuns   AgentRun[]
+
+  @@index([createdAt])
+  @@map("eval_runs")
+}

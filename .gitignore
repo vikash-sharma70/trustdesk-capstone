@@ -1,6 +1,49 @@
+# ---------------------------------------------------------------------------
+# TrustDesk .gitignore
+# ---------------------------------------------------------------------------
+
+# Secrets / environment (only the *.example templates are committed)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Tests / coverage
+coverage/
+.vitest-cache/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Local databases (starter pack SQLite utilities)
 trustdesk_seed.db
+*.db
 *.sqlite
 *.sqlite3
-__pycache__/
-.DS_Store
 
+# Python (starter pack scripts)
+__pycache__/
+*.pyc
+.venv/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local Claude Code settings
+.claude/settings.local.json

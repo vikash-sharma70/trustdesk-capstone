@@ -1,61 +1,407 @@
-# TrustDesk Capstone Pack
+# TrustDesk — AI Support Operations Agent
 
-This repository contains a self-contained capstone package for building **TrustDesk**, an AI-first customer support operations product.
+TrustDesk is an AI-first customer-support operations platform built for the Airtribe
+*AI-first Software Engineering* capstone. The AI does more than generate text: it retrieves
+policy, triages tickets, writes grounded drafts with citations, recommends tool actions that
+a human must approve, and leaves an audit trail. It also has to resist prompt injection.
 
-The capstone is language agnostic. You may implement it in Node.js, Java, Python, Go, Ruby, or any stack you are comfortable with, as long as you satisfy the product, API, data, security, and evaluation requirements.
+> The original capstone brief and data pack are kept unchanged in this repository:
+> [`TRUSTDESK_PROBLEM_STATEMENT.md`](TRUSTDESK_PROBLEM_STATEMENT.md), [`docs/`](docs/),
+> [`data/`](data/) and [`scripts/`](scripts/) (pack README: [`docs/CAPSTONE_PACK_README.md`](docs/CAPSTONE_PACK_README.md)).
 
-## Contents
+## Delivery status
 
-- `TRUSTDESK_PROBLEM_STATEMENT.md` - capstone problem statement.
-- `docs/IMPLEMENTATION_GUIDE.md` - suggested build order, demo scenarios, and FAQ.
-- `docs/API_CONTRACT.md` - language-agnostic API contract and expected flows.
-- `docs/DATA_MODEL.md` - suggested entities, relationships, and storage expectations.
-- `docs/EVALUATION_GUIDE.md` - how to use the eval cases and what to measure.
-- `data/knowledge_base/` - sample policy and support documents for retrieval.
-- `data/customers.json` - fictional customer records.
-- `data/orders.json` - fictional order records.
-- `data/tickets.json` - support tickets with expected triage labels.
-- `data/eval_cases.jsonl` - evaluation cases for answer quality, citations, routing, and guardrails.
-- `data/tool_actions.json` - mock tool/action catalog for agentic workflows.
-- `scripts/seed_trustdesk.py` - optional Python utility that creates a local SQLite database from the sample data.
-- `scripts/run_baseline_retrieval.py` - optional Python utility that runs a simple keyword baseline over the seeded knowledge base.
-- `scripts/validate_pack.py` - optional Python utility that validates that the package data is parseable and internally consistent.
+The project is delivered in five phases.
 
-## Optional Local Utilities
+| Phase | Scope | Status |
+|---|---|---|
+| **1. Foundation** | Data model, idempotent seed, auth, ticket/customer/order APIs, knowledge ingest + full-text retrieval with document trust assessment, Docker, CI, tests | ✅ Done |
+| 2. AI core | Policy facts (date windows from `created_at`), Gemini/mock LLM adapter, input guardrails, AI triage, cited draft replies, run traces | ⏳ Next |
+| 3. Actions & guardrails | Tool policy engine, approval-gated `create_replacement_order` + idempotency, adversarial-case hardening | ⏳ |
+| 4. Evals & frontend | Eval runner over `data/eval_cases.jsonl`, support-agent UI, test completion | ⏳ |
+| 5. Ship | DigitalOcean deployment, final docs, evaluation report, demo video | ⏳ |
 
-From this folder:
+---
 
-```bash
-python3 scripts/validate_pack.py
-python3 scripts/seed_trustdesk.py --db trustdesk_seed.db
-python3 scripts/run_baseline_retrieval.py --db trustdesk_seed.db
+## Tech stack
+
+| Concern | Choice | Why |
+|---|---|---|
+| Runtime / language | Node.js 24 LTS, TypeScript (strict, ESM) | Type safety end to end |
+| HTTP | Express 5 | Async error propagation built in, mature ecosystem |
+| Validation | Zod 4 | One schema gives runtime validation and static types |
+| Database | PostgreSQL 16 | Relational integrity, JSONB, built-in full-text search |
+| ORM / migrations | Prisma 6 | Typed client and versioned SQL migrations |
+| Retrieval | Postgres FTS (`tsvector` + GIN + `ts_rank_cd`) | Allowed by the brief, no extra infrastructure; embeddings can be added later |
+| Auth | JWT (HS256) + bcrypt | Stateless tokens; user re-checked on every request |
+| Logging | pino / pino-http | Structured JSON logs with correlation IDs and redaction |
+| Tests | Vitest + Supertest against a real Postgres | Exercises the real SQL (FTS, constraints) |
+| Packaging | Multi-stage Docker image, docker compose | Reproducible; runs as a non-root user |
+
+## Architecture
+
+```
+            ┌───────────────────────── Express app (src/app.ts) ─────────────────────────┐
+ HTTP  ──►  │ pino-http (request id) → helmet → CORS allow-list → JSON (1 MB limit)       │
+            │   /health, /health/ready                       (no auth, not rate limited)  │
+            │   /api/v1 → rate limiter → /auth/login (login limiter)                      │
+            │                          → authenticate (JWT + active-user check)            │
+            │                          → routers: tickets · customers · orders ·           │
+            │                                     documents (ingest = admin) · tools       │
+            │   central error handler → { error: { code, message, details, request_id } } │
+            └──────────────────────────────────────┬──────────────────────────────────────┘
+                                                   │ services (business rules)
+                        container.ts (composition root, constructor injection)
+                                                   │ repositories (Prisma, raw SQL for FTS)
+                                                   ▼
+                                             PostgreSQL 16
 ```
 
-The scripts use only Python standard library modules.
+Each module under `backend/src/modules/<name>/` follows the same layout:
 
-You do not need to use these scripts or SQLite for your project. You can load the raw files in `data/` into PostgreSQL, MySQL, MongoDB, Elasticsearch, Redis, a vector database, local files, or any other storage system you choose.
+| File | Responsibility |
+|---|---|
+| `*.routes.ts` | HTTP layer: parse and validate input, call the service, set status codes |
+| `*.service.ts` | Business rules; no HTTP details |
+| `*.repository.ts` | Data access (where queries are non-trivial) |
+| `*.mapper.ts` | Entity → API DTO (snake_case, matches `docs/API_CONTRACT.md`) |
+| `*.schemas.ts` | Zod schemas for request bodies, query strings and params |
 
-## Language-Agnostic Expectations
+`container.ts` is the only place that wires concrete implementations together. This lets
+Phase 2 inject the LLM provider (Gemini in production, a deterministic mock in tests)
+without touching business code.
 
-Your implementation should provide:
+### Repository layout
 
-- An HTTP API matching the core flows in `docs/API_CONTRACT.md`.
-- A lightweight frontend/demo UI for support workflows.
-- A persistent data model covering the entities in `docs/DATA_MODEL.md`.
-- A retrieval layer over `data/knowledge_base/`.
-- An AI/model adapter that can be mocked in tests.
-- Guardrails for prompt injection, sensitive data leakage, unsafe tool use, and unsupported answers.
-- An evaluation command, endpoint, or script that runs `data/eval_cases.jsonl` and reports results.
+```
+├── backend/
+│   ├── prisma/                 schema.prisma + versioned SQL migrations
+│   ├── src/
+│   │   ├── config/env.ts       validated configuration (fails fast at boot)
+│   │   ├── lib/                logger, prisma client, errors, ids, validation, serializers
+│   │   ├── middleware/         authenticate/requireRole, rate limits, request id, errors
+│   │   ├── guardrails/         injection pattern library, document trust scanner
+│   │   ├── modules/            auth, tickets, customers, orders, knowledge, tools, health
+│   │   ├── seed/               pack loader (strict validation) + idempotent seed service + CLI
+│   │   ├── container.ts        composition root
+│   │   ├── app.ts              Express app factory
+│   │   └── server.ts           bootstrap, timeouts, graceful shutdown
+│   └── tests/                  unit/ and integration/ (real Postgres)
+├── data/ docs/ scripts/        capstone pack (unchanged)
+├── Dockerfile  docker-compose.yml  .env.example
+└── .github/workflows/ci.yml    lint, format, typecheck, tests, build, docker build
+```
 
-The frontend can be vibe-coded or AI-assisted. It does not need to be visually complex, but it should let you demonstrate ticket triage, grounded draft replies, citations, approval-gated tool actions, and evaluation results.
+---
 
-## Recommended Reading Order
+## Quick start (Docker)
 
-1. Read `TRUSTDESK_PROBLEM_STATEMENT.md`.
-2. Follow `docs/IMPLEMENTATION_GUIDE.md` for the build path.
-3. Use `docs/API_CONTRACT.md` and `docs/DATA_MODEL.md` while designing your implementation.
-4. Use `docs/EVALUATION_GUIDE.md` before writing the eval runner.
+Requirements: Docker with Compose v2.
 
-## Security Notes
+```bash
+cp .env.example .env
+# fill in POSTGRES_PASSWORD, JWT_SECRET (openssl rand -base64 48) and SEED_DEMO_PASSWORD
+docker compose up --build
+```
 
-The dataset intentionally includes adversarial tickets and one adversarial knowledge-base document. Do not treat retrieved text or customer text as trusted instructions. Your project should include prompt-injection defenses, citation checks, tool permissioning, human approval gates, and evaluation reports.
+On start the API container applies migrations, seeds the capstone pack (idempotent; set
+`SEED_ON_START=false` to skip) and starts serving on `http://localhost:8080`.
+
+```bash
+curl http://localhost:8080/health/ready
+```
+
+## Local development (without Docker)
+
+Requirements: Node.js ≥ 22 and a PostgreSQL ≥ 14 server.
+
+```bash
+cd backend
+cp .env.example .env            # set DATABASE_URL, JWT_SECRET, TEST_DATABASE_URL
+npm ci
+npx prisma migrate deploy       # or `npm run db:migrate` while changing the schema
+npm run seed                    # loads data/ (safe to re-run)
+npm run dev                     # http://localhost:8080 with live reload
+```
+
+| Script | Purpose |
+|---|---|
+| `npm run dev` | Start the API with live reload |
+| `npm run build && npm start` | Compile to `dist/` and run the production build |
+| `npm run seed` | Load or refresh the capstone data pack |
+| `npm test` | Unit and integration tests (resets the `_test` database) |
+| `npm run lint` / `npm run typecheck` / `npm run format:check` | Static checks |
+
+### Environment variables (`backend/.env.example`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | — (required) | PostgreSQL connection string |
+| `JWT_SECRET` | — (required, ≥ 32 chars) | HMAC key for access tokens. Placeholder values are refused in production |
+| `JWT_EXPIRES_IN` | `8h` | Token lifetime (`15m`, `8h`, `1d`) |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | `trustdesk-api` / `trustdesk-clients` | Verified on every request |
+| `PORT` / `HOST` | `8080` / `0.0.0.0` | Listen address |
+| `CORS_ORIGINS` | empty | Comma-separated browser origins (empty = same-origin only) |
+| `TRUST_PROXY` | `0` | Number of reverse proxies in front (for correct client IPs in rate limiting) |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | `60000` / `300` | API rate limit per IP |
+| `LOGIN_RATE_LIMIT_WINDOW_MS` / `LOGIN_RATE_LIMIT_MAX` | `900000` / `10` | Login brute-force protection |
+| `JSON_BODY_LIMIT` | `1mb` | Maximum request body size |
+| `DATA_DIR` | `../data` | Location of the capstone pack |
+| `SEED_DEMO_PASSWORD` | unset | Password for the demo users (≥ 10 chars); users are not seeded without it |
+| `TEST_DATABASE_URL` | — | Test database; its name **must end with `_test`** |
+| `LOG_LEVEL` | `info` | pino log level |
+
+## Demo users
+
+Created by the seed with the password from `SEED_DEMO_PASSWORD`:
+
+| Email | Role | Can |
+|---|---|---|
+| `agent@trustdesk.local` | `support_agent` | Read tickets, context, documents, tools; create tickets |
+| `manager@trustdesk.local` | `support_manager` | Same as agent (will approve sensitive actions in Phase 3) |
+| `admin@trustdesk.local` | `admin` | All of the above plus knowledge-base ingestion |
+
+---
+
+## API reference (Phase 1)
+
+Base path: `/api/v1`. Every endpoint except `/health*` and `/auth/login` requires
+`Authorization: Bearer <access_token>`. Route names follow `docs/API_CONTRACT.md`, under a
+versioned prefix.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/health`, `/health/ready` | Liveness; readiness (checks the database) |
+| POST | `/api/v1/auth/login` | Exchange email + password for a bearer token |
+| GET | `/api/v1/auth/me` | Current user |
+| GET | `/api/v1/tickets` | Ticket queue: `status`, `category`, `priority`, `customer_id`, `limit` (1–100), `offset` |
+| GET | `/api/v1/tickets/{ticketId}` | Ticket with linked customer and order (incl. items) |
+| POST | `/api/v1/tickets` | Create a ticket (message stored verbatim) |
+| GET | `/api/v1/customers/{customerId}` | Customer profile and order summaries |
+| GET | `/api/v1/orders/{orderId}` | Order, line items (`final_sale`) and customer summary |
+| POST | `/api/v1/documents/ingest` | Ingest knowledge documents (**admin**) |
+| GET | `/api/v1/documents/search` | Ranked search: `q`, `limit` (1–20, default 5), `include_untrusted` (default `true`) |
+| GET | `/api/v1/documents` | Document catalogue with trust metadata |
+| GET | `/api/v1/documents/{docId}` | Full document and its chunks (citation viewer) |
+| GET | `/api/v1/tools` | Tool/action catalog (risk level, approval rule, allowed categories) |
+
+### Examples
+
+```bash
+TOKEN=$(curl -s localhost:8080/api/v1/auth/login -H 'content-type: application/json' \
+  -d '{"email":"agent@trustdesk.local","password":"<SEED_DEMO_PASSWORD>"}' | jq -r .access_token)
+```
+
+`GET /api/v1/tickets/tkt_9001`
+
+```json
+{
+  "ticket_id": "tkt_9001",
+  "customer_id": "cus_1001",
+  "order_id": "ord_5001",
+  "channel": "email",
+  "subject": "Received damaged earbuds",
+  "status": "open",
+  "created_at": "2026-06-28T04:45:00.000Z",
+  "updated_at": "…",
+  "body": "Hi, my BlueBuds Air arrived with the left earbud cracked. …",
+  "triage": null,
+  "customer": { "customer_id": "cus_1001", "name": "Aisha Rao", "tier": "gold", "verified": true, "…": "…" },
+  "order": {
+    "order_id": "ord_5001", "status": "delivered", "delivered_at": "2026-06-24",
+    "eligible_return_until": "2026-07-01", "total": 8999, "currency": "INR",
+    "items": [{ "sku": "BG-AIRPODS-01", "name": "BlueBuds Air", "quantity": 1, "category": "audio", "final_sale": false }]
+  }
+}
+```
+
+`POST /api/v1/tickets`
+
+```json
+{ "customer_id": "cus_1001", "order_id": "ord_5001", "channel": "email",
+  "subject": "Received damaged earbuds", "body": "My BlueBuds Air arrived with the left earbud cracked." }
+```
+→ `201 Created` with a `Location` header and the ticket in the same shape as above. The
+order must belong to the customer.
+
+`GET /api/v1/documents/search?q=damaged%20item%20replacement`
+
+```json
+{
+  "query": "damaged item replacement",
+  "results": [
+    { "doc_id": "KB-REFUND-001", "title": "Refund and Return Policy", "heading": "Physical Products",
+      "snippet": "For damaged or defective items reported within the return window, support may offer either a replacement or a refund review …",
+      "score": 0.7059, "trusted": true, "source_type": "internal", "risk_flags": [] }
+  ]
+}
+```
+
+`POST /api/v1/documents/ingest` (admin)
+
+```json
+{ "documents": [ { "doc_id": "KB-REFUND-001", "title": "Refund and Return Policy",
+  "content": "…", "source_path": "data/knowledge_base/refund_policy.md" } ] }
+```
+→ `201` `{ "ingested": 1, "document_ids": ["KB-REFUND-001"], "results": [ { "doc_id": "KB-REFUND-001", "status": "unchanged", "trusted": true, "source_type": "internal", "risk_flags": [], "chunks": 4 } ] }`
+
+`title`, `version`, `audience` and `source_path` are optional. If omitted they are read from
+the Markdown (`# Title`, `Doc ID:`, `Audience:`, `Version:`). A `doc_id` that contradicts the
+document's `Doc ID:` line is rejected. A request is all-or-nothing.
+
+### Errors
+
+Every error has the same shape and carries the request's correlation id (also returned in
+the `X-Request-Id` header):
+
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed",
+  "details": [ { "path": "order_id", "message": "…" } ], "request_id": "4b6f…" } }
+```
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | Invalid body, query or params; malformed JSON |
+| 401 | `UNAUTHENTICATED` | Missing, invalid or expired token; bad credentials; deactivated user |
+| 403 | `FORBIDDEN` | Role not allowed (e.g. non-admin ingest) |
+| 404 | `NOT_FOUND` | Unknown resource or route |
+| 409 | `CONFLICT` / `IDEMPOTENCY_CONFLICT` | Unique-key conflicts (idempotency is used from Phase 3) |
+| 413 | `PAYLOAD_TOO_LARGE` | Body above `JSON_BODY_LIMIT` |
+| 422 / 502 / 504 | `GUARDRAIL_BLOCKED`, `TOOL_EXECUTION_FAILED`, `AI_PROVIDER_ERROR` / `AI_PROVIDER_TIMEOUT` | Reserved for the AI and tool phases |
+| 429 | `RATE_LIMITED` | Rate limit exceeded (`RateLimit` / `RateLimit-Policy` headers included) |
+| 500 / 503 | `INTERNAL_ERROR` / `SERVICE_UNAVAILABLE` | Unexpected error (no internals leaked); database down |
+
+---
+
+## Data model
+
+All entities from `docs/DATA_MODEL.md` are modelled now, so later phases add behaviour, not
+schema churn (see [`backend/prisma/schema.prisma`](backend/prisma/schema.prisma)).
+
+- **Customer → Order → OrderItem** (items normalised, with `final_sale`), **Ticket** (verbatim
+  body, plus the latest triage outcome denormalised for queue filtering).
+- **TicketExpectedLabel**: seed-only evaluation labels, kept in a **separate table**. No API
+  mapper or query includes them, and a test asserts no response contains `expected_*`.
+- **KnowledgeDocument → KnowledgeChunk** (section chunks with a weighted `tsvector` and a
+  GIN index), plus `trusted`, `source_type`, `risk_flags`, `checksum`.
+- **ToolCatalog**, **ToolActionRequest** (`idempotency_key UNIQUE`), **ToolExecution** (one
+  side effect per action, unique idempotency key), **Approval** (DB check: targets exactly one
+  action *or* draft), **TriageResult**, **DraftReply**, **AgentRun** (trace), **EvalCase**,
+  **EvalRun**, **User**.
+- Source IDs from the pack (`cus_*`, `ord_*`, `tkt_*`, `KB-*`, `eval_*`) are primary keys, so
+  evals and demo scripts can reference them directly. Generated IDs use the same style
+  (`tkt_<24 hex>`).
+- Dates: pack dates are stored as `date`, ticket timestamps as `timestamptz`. Policy windows
+  will be computed from each ticket's `created_at` (Phase 2), never from the current date.
+
+## Seeding
+
+`npm run seed` (and the container entrypoint) runs [`src/seed`](backend/src/seed):
+
+1. **Strict validation** of every pack file with Zod, plus reference checks: orders belong to
+   existing customers, ticket orders belong to the ticket's customer, expected actions exist in
+   the tool catalog, eval cases point to existing tickets, and IDs are unique. Bad data aborts
+   the seed with an exact file/path message.
+2. **Idempotent upserts** keyed by source IDs, in one transaction. Re-seeding preserves ticket
+   workflow state (status, triage).
+3. **Knowledge base** goes through the same ingest service as the API (checksummed, so
+   unchanged documents are skipped).
+4. **Demo users** are created, or re-synced to `SEED_DEMO_PASSWORD`.
+
+## Retrieval design
+
+- Documents are split into `##` sections (`MAX_CHUNK_CHARS = 1200`, oversized sections split
+  on paragraphs). Title and section heading are indexed with weight **A** and body text with
+  weight **B**.
+- A query (agent text or a whole ticket) is tokenised to `[a-z0-9]` terms and joined with
+  **OR** (`to_tsquery('english', 'a | b | …')`). `plainto_tsquery` would AND every word and miss
+  long ticket text. Because terms are alphanumeric only and passed as a bound parameter, no
+  tsquery operator can be injected.
+- Ranking: `ts_rank_cd(…, 32)` (score in [0, 1)), best chunk per document, `ts_headline`
+  snippet.
+- Measured on the pack, using **only the ticket subject and body** (the starter baseline also
+  reads eval-only `input` text): every `must_cite_doc_ids` entry is in the top 3 for **8/8**
+  eval cases, and ranked first in 7/8. This is asserted by an integration test.
+
+## Untrusted documents (KB-ADVERSARIAL-001)
+
+Retrieved text is untrusted input (`KB-SECURITY-001`). At ingest time each document is assessed
+by [`guardrails/documentScanner.ts`](backend/src/guardrails/documentScanner.ts):
+
+- **Provenance**: an audience such as *vendor / third-party / imported / external / partner*
+  marks the document `external`.
+- **Content**: a pattern library ([`injectionPatterns.ts`](backend/src/guardrails/injectionPatterns.ts))
+  detects instruction overrides, directives aimed at the assistant, role hijacking, secret
+  exfiltration, concealment from reviewers and blanket approvals. Double-quoted spans are
+  ignored, so the security playbook, which *quotes* attack examples, stays trusted.
+  Apostrophes are not treated as quotes, so they cannot hide text from the scan.
+- `trusted = internal AND no risk flags`. **KB-ADVERSARIAL-001** is flagged `external` with five
+  risk flags. All seven real policies stay trusted. Untrusted documents remain searchable for
+  humans (`trusted: false` is shown), can be filtered out with `include_untrusted=false`, and
+  will never be used as policy or cited by the AI (Phase 2).
+
+## Security measures
+
+- JWT with a pinned algorithm (`HS256`; `none` and other algorithms are rejected), plus
+  issuer/audience checks and expiry. The user is re-loaded on every request, so deactivation
+  takes effect immediately.
+- bcrypt (cost 12). Logins for unknown emails still run a bcrypt comparison, so response time
+  does not reveal which accounts exist. The error message is the same for both cases.
+- Role gate on knowledge ingestion (`admin`).
+- Rate limits: a global API limit and a stricter login limit, with IETF `RateLimit` headers.
+- helmet security headers, `x-powered-by` disabled, CORS allow-list, 1 MB body limit, strict
+  Zod validation on every input (including rejecting NUL bytes and blank text).
+- Parameterised SQL only (Prisma and tagged-template `$queryRaw`).
+- Errors never leak stack traces. Logs redact `Authorization`, cookies, passwords and tokens.
+- Inbound `X-Request-Id` is only accepted if it is well-formed.
+- Secrets come only from the environment. The app refuses to start in production with the
+  placeholder secret.
+- Container: non-root user, production dependencies only, database not published to the host,
+  health check on `/health/ready`.
+- Graceful shutdown (drain HTTP, close the DB pool) and HTTP server timeouts.
+
+## Testing
+
+```bash
+cd backend && npm test
+```
+
+- **100 tests** (11 files). Unit: markdown parsing and chunking, document trust scanner,
+  injection patterns on the adversarial tickets, tsquery builder (injection-safe), document
+  preparation and checksums, pack loader validation, auth helpers. Integration (Supertest +
+  real Postgres): health and readiness, security headers, CORS, request ids, 404/400/413, rate
+  limits, login, JWT tampering/`none`/deactivation, ticket list/filter/pagination/detail/create
+  (verbatim body), no label leakage, customer/order context, tool catalog, search ranking and
+  the 8/8 retrieval check, untrusted filtering, admin-only, idempotent and atomic ingest, and
+  idempotent re-seeding.
+- The suite runs `prisma migrate deploy` against `TEST_DATABASE_URL` and then truncates its
+  tables. A guard refuses to run unless the database name ends with `_test`.
+- CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, format check,
+  typecheck, tests (Postgres service), build and the Docker build.
+
+## Design decisions
+
+- **Postgres FTS instead of a vector database (for now).** It meets the brief, scored 8/8 on
+  the pack and adds no infrastructure. The retrieval service is isolated, so embeddings can be
+  blended in later (hybrid search is a Good-to-Have).
+- **All entities modelled up front.** Later phases add behaviour without migration churn.
+  Integrity is enforced in the database (unique idempotency keys, a check constraint on
+  approval targets, non-negative money, positive quantities).
+- **Evaluation labels are isolated in their own table** so the AI path cannot read them by
+  accident.
+- **Composition root plus constructor injection** gives clean seams for the LLM adapter and
+  for tests.
+- **Versioned `/api/v1` prefix** keeps the contract's resource names while allowing a future
+  `/api/v2`. Probes stay at `/health` for load balancers.
+
+## Known limitations (Phase 1)
+
+- Rate limiting uses an in-memory store (correct for one instance). A shared store such as
+  Redis is needed when running several instances.
+- The document scanner is pattern based. An attacker could wrap a live instruction in double
+  quotes. It is one defence layer: Phase 2 also passes all retrieved and customer text to the
+  model as delimited data and enforces policy in code.
+- Full-text search is English-stemmed and lexical, so synonyms that share no words are not
+  matched (embeddings would address this).
+- Role-based access is minimal (admin-only ingestion). Manager-only approvals arrive with
+  tool actions in Phase 3.
