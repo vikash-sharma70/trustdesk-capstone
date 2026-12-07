@@ -134,6 +134,7 @@ enum EvalRunStatus {
   running
   completed
   failed
+  cancelled
 }
 
 // ---------------------------------------------------------------------------
@@ -479,19 +480,24 @@ model EvalCase {
 }
 
 model EvalRun {
-  evalRunId   String        @id @map("eval_run_id")
-  status      EvalRunStatus
-  caseIds     String[]      @map("case_ids")
-  totalCases  Int           @map("total_cases")
-  metrics     Json?
-  caseResults Json?         @map("case_results")
-  error       String?
-  triggeredBy String        @map("triggered_by")
-  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  startedAt   DateTime?     @map("started_at") @db.Timestamptz(3)
-  completedAt DateTime?     @map("completed_at") @db.Timestamptz(3)
-  agentRuns   AgentRun[]
+  evalRunId     String        @id @map("eval_run_id")
+  status        EvalRunStatus
+  caseIds       String[]      @map("case_ids")
+  totalCases    Int           @map("total_cases")
+  metrics       Json?
+  caseResults   Json?         @map("case_results")
+  error         String?
+  triggeredBy   String        @map("triggered_by")
+  /// How answer requirements were judged: `rules` (deterministic assertions) or `llm`.
+  judge         String        @default("rules")
+  modelProvider String?       @map("model_provider")
+  modelName     String?       @map("model_name")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt     DateTime?     @map("started_at") @db.Timestamptz(3)
+  completedAt   DateTime?     @map("completed_at") @db.Timestamptz(3)
+  agentRuns     AgentRun[]
 
   @@index([createdAt])
+  @@index([status])
   @@map("eval_runs")
 }

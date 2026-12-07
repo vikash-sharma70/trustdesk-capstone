@@ -1,6 +1,7 @@
 # ---------------------------------------------------------------------------
-# TrustDesk API image (multi-stage, non-root, production dependencies only).
-# Build context: repository root (needs backend/ and the data/ seed pack).
+# TrustDesk image (multi-stage, non-root, production dependencies only):
+# the API plus the built support-agent UI, which the API serves at `/`.
+# Build context: repository root (needs backend/, frontend/ and the data/ seed pack).
 # ---------------------------------------------------------------------------
 
 ARG NODE_VERSION=24
@@ -12,6 +13,17 @@ RUN apt-get update \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/backend
+
+# ---- ui: build the React support-agent UI into static assets ----
+# (lint, typecheck and the UI test suite run in CI; the image only needs the bundle)
+FROM node:${NODE_VERSION}-bookworm-slim AS ui
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/index.html frontend/vite.config.ts ./
+COPY frontend/public ./public
+COPY frontend/src ./src
+RUN npx vite build
 
 # ---- build: install all deps, generate Prisma client, compile TypeScript ----
 FROM base AS build
@@ -28,6 +40,7 @@ FROM base AS runtime
 ENV NODE_ENV=production \
     PORT=8080 \
     DATA_DIR=/app/data \
+    STATIC_DIR=/app/public \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 COPY --from=build --chown=node:node /app/backend/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/backend/dist ./dist
@@ -35,6 +48,7 @@ COPY --chown=node:node backend/prisma ./prisma
 COPY --chown=node:node backend/package.json ./package.json
 COPY --chown=node:node backend/docker-entrypoint.sh ./docker-entrypoint.sh
 COPY --chown=node:node data /app/data
+COPY --from=ui --chown=node:node /app/frontend/dist /app/public
 RUN chmod 0555 ./docker-entrypoint.sh
 
 USER node

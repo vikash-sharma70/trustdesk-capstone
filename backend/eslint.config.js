@@ -13,7 +13,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/seed/cli.ts', 'tests/**'],
+    files: ['src/seed/cli.ts', 'src/modules/evals/cli.ts', 'tests/**'],
     rules: { 'no-console': 'off' },
   },
 );

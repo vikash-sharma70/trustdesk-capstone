@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import cors from 'cors';
 import express, { Router, type Express } from 'express';
 import helmet from 'helmet';
@@ -11,6 +13,7 @@ import { resolveRequestId } from './middleware/requestId.js';
 import { createActionsRouter } from './modules/actions/actions.routes.js';
 import { createAgentRouter } from './modules/agent/agent.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
+import { createEvalsRouter } from './modules/evals/evals.routes.js';
 import { createCustomersRouter } from './modules/customers/customers.routes.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
 import { createKnowledgeRouter } from './modules/knowledge/knowledge.routes.js';
@@ -26,6 +29,8 @@ export interface AppOptions {
   loginRateLimit?: RateLimitOptions;
   aiRateLimit?: RateLimitOptions;
   corsOrigins?: string[];
+  /** Built support-agent UI to serve at `/` (defaults to STATIC_DIR). */
+  staticDir?: string;
 }
 
 /**
@@ -54,7 +59,16 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
       },
     }),
   );
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          // TLS is terminated by the reverse proxy; upgrading would break plain-HTTP local runs.
+          upgradeInsecureRequests: null,
+        },
+      },
+    }),
+  );
 
   const corsOrigins = options.corsOrigins ?? env.CORS_ORIGINS;
   if (corsOrigins.length > 0) {
@@ -110,6 +124,7 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
       requireApprover: requireRole('support_manager', 'admin'),
     }),
   );
+  api.use(createEvalsRouter(container.evals, { requireAdmin: requireRole('admin') }));
   api.use(
     createAgentRouter({
       triage: container.triage,
@@ -129,7 +144,42 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
 
   app.use(API_PREFIX, api);
 
+  const staticDir = options.staticDir ?? env.STATIC_DIR;
+  if (staticDir) mountFrontend(app, path.resolve(staticDir), container);
+
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;
+}
+
+/**
+ * Serves the built single-page UI: hashed assets are cached for a year, `index.html` is
+ * never cached, and unknown non-API GET paths fall back to `index.html` (client routing).
+ */
+function mountFrontend(app: Express, dir: string, container: Container): void {
+  const indexFile = path.join(dir, 'index.html');
+  if (!existsSync(indexFile)) {
+    container.logger.warn({ dir }, 'STATIC_DIR has no index.html; UI not served');
+    return;
+  }
+  app.use(
+    express.static(dir, {
+      index: false,
+      setHeaders: (res, filePath) => {
+        res.setHeader(
+          'Cache-Control',
+          filePath.includes(`${path.sep}assets${path.sep}`)
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache',
+        );
+      },
+    }),
+  );
+  app.use((req, res, next) => {
+    const isPage = req.method === 'GET' || req.method === 'HEAD';
+    if (!isPage || req.path.startsWith(`${API_PREFIX}/`) || req.path === API_PREFIX) return next();
+    if (req.path.startsWith('/health') || path.extname(req.path) !== '') return next();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(indexFile);
+  });
 }

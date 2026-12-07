@@ -21,6 +21,8 @@
     "db:reset": "prisma migrate reset --force --skip-seed",
     "seed": "tsx src/seed/cli.ts",
     "seed:prod": "node dist/seed/cli.js",
+    "eval": "tsx src/modules/evals/cli.ts",
+    "eval:prod": "node dist/modules/evals/cli.js",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",

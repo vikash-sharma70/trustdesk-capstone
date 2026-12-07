@@ -76,6 +76,16 @@ const envSchema = z.object({
   AI_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
   /** Number of knowledge documents retrieved as policy context. */
   RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(10).default(4),
+  // --- Evaluation ---------------------------------------------------------
+  /** Answer-requirement judge: `rules`, `llm`, or `auto` (llm with Gemini, rules with mock). */
+  EVAL_JUDGE: z.enum(['auto', 'rules', 'llm']).default('auto'),
+  /** Eval cases processed in parallel (keep below LLM_MAX_CONCURRENCY). */
+  EVAL_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+
+  // --- Frontend -------------------------------------------------------------
+  /** Directory with the built support-agent UI; served at `/` when set. */
+  STATIC_DIR: z.string().optional(),
+
   /** Business time zone used to turn ticket timestamps into calendar dates for policy windows. */
   BUSINESS_TIMEZONE: z
     .string()

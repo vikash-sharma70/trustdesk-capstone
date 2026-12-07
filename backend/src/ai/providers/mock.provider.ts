@@ -1,6 +1,13 @@
 import type { TicketCategory } from '@prisma/client';
-import type { AgentPromptContext, LlmProvider, LlmRequest, LlmResponse } from '../llm.types.js';
-import type { DraftOutput, Sentiment, TriageOutput } from '../schemas.js';
+import { judgeRequirementsByRules } from '../../modules/evals/answerRules.js';
+import type {
+  AgentPromptContext,
+  AnswerJudgeContext,
+  LlmProvider,
+  LlmRequest,
+  LlmResponse,
+} from '../llm.types.js';
+import type { DraftOutput, JudgeOutput, Sentiment, TriageOutput } from '../schemas.js';
 
 /**
  * Deterministic, offline stand-in for a real model. Used in tests, CI and local
@@ -430,6 +437,20 @@ export function heuristicDraft(ctx: AgentPromptContext): DraftOutput {
   );
 }
 
+/**
+ * Offline judge: applies the deterministic answer rules, so the LLM-judge code path (prompt,
+ * schema, validation, fallback) runs end to end in tests without a model.
+ */
+export function heuristicJudge(ctx: AnswerJudgeContext): JudgeOutput {
+  return {
+    verdicts: judgeRequirementsByRules(ctx.requirements, ctx.reply).map((verdict, index) => ({
+      index,
+      satisfied: verdict.satisfied,
+      evidence: verdict.evidence.slice(0, 500),
+    })),
+  };
+}
+
 export class MockLlmProvider implements LlmProvider {
   readonly name = 'mock';
   readonly model = 'trustdesk-mock-v1';
@@ -437,9 +458,11 @@ export class MockLlmProvider implements LlmProvider {
   generateJson(request: LlmRequest): Promise<LlmResponse> {
     const started = performance.now();
     const output =
-      request.task === 'triage'
-        ? heuristicTriage(request.context)
-        : heuristicDraft(request.context);
+      request.task === 'judge'
+        ? heuristicJudge(request.context)
+        : request.task === 'triage'
+          ? heuristicTriage(request.context)
+          : heuristicDraft(request.context);
     return Promise.resolve({
       text: JSON.stringify(output),
       provider: this.name,

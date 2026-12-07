@@ -12,3 +12,4 @@ scripts
 *.sqlite*
 **/.DS_Store
 backend/tests
+frontend/tests

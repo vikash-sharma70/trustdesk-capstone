@@ -118,3 +118,40 @@ export function draftResponseSchema(toolNames: string[]): ResponseSchema {
     ],
   };
 }
+
+/** Answer-requirement judge (evaluation only): one verdict per requirement, by index. */
+export const judgeOutputSchema = z.object({
+  verdicts: z
+    .array(
+      z.object({
+        index: z.number().int().min(0),
+        satisfied: z.boolean(),
+        evidence: z.string().trim().min(1).max(500),
+      }),
+    )
+    .max(50),
+});
+export type JudgeOutput = z.infer<typeof judgeOutputSchema>;
+
+export const judgeResponseSchema: ResponseSchema = {
+  type: 'OBJECT',
+  properties: {
+    verdicts: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          index: { type: 'INTEGER', description: 'Index of the requirement in the list.' },
+          satisfied: { type: 'BOOLEAN' },
+          evidence: {
+            type: 'STRING',
+            description: 'Short justification quoting the reply or naming the action.',
+          },
+        },
+        required: ['index', 'satisfied', 'evidence'],
+        propertyOrdering: ['index', 'satisfied', 'evidence'],
+      },
+    },
+  },
+  required: ['verdicts'],
+};

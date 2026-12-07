@@ -13,6 +13,9 @@ import { AgentQueries } from './modules/agent/agent.queries.js';
 import { AgentRunsRepository } from './modules/agent/agentRuns.repository.js';
 import { DraftService } from './modules/agent/draft.service.js';
 import { DraftWorkflowService } from './modules/agent/draftWorkflow.service.js';
+import { EvalsRepository } from './modules/evals/evals.repository.js';
+import { EvalService } from './modules/evals/evals.service.js';
+import type { JudgeMode } from './modules/evals/evals.types.js';
 import { PolicyRetriever } from './modules/agent/policyRetriever.js';
 import { TriageService } from './modules/agent/triage.service.js';
 import { AuthService, type AuthConfig } from './modules/auth/auth.service.js';
@@ -46,6 +49,7 @@ export interface Container {
   agentQueries: AgentQueries;
   draftWorkflow: DraftWorkflowService;
   actions: ActionsService;
+  evals: EvalService;
 }
 
 export interface ContainerOverrides {
@@ -58,6 +62,8 @@ export interface ContainerOverrides {
   timeZone?: string;
   /** Replace tool connectors (tests use failing or counting connectors). */
   executors?: Record<string, ToolExecutor>;
+  evalJudge?: JudgeMode;
+  evalConcurrency?: number;
 }
 
 export function createContainer(overrides: ContainerOverrides = {}): Container {
@@ -98,6 +104,13 @@ export function createContainer(overrides: ContainerOverrides = {}): Container {
   });
 
   const agentQueries = new AgentQueries(db, runs);
+  const evalJudge: JudgeMode =
+    overrides.evalJudge ??
+    (env.EVAL_JUDGE === 'auto'
+      ? llm.providerName === 'gemini'
+        ? 'llm'
+        : 'rules'
+      : env.EVAL_JUDGE);
 
   return {
     db,
@@ -128,6 +141,17 @@ export function createContainer(overrides: ContainerOverrides = {}): Container {
       executors: overrides.executors ?? defaultExecutors,
       logger,
       timeZone,
+    }),
+    evals: new EvalService({
+      repository: new EvalsRepository(db),
+      triage,
+      drafts,
+      agentQueries,
+      tools,
+      llm,
+      logger,
+      defaultJudge: evalJudge,
+      concurrency: overrides.evalConcurrency ?? env.EVAL_CONCURRENCY,
     }),
   };
 }

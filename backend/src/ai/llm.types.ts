@@ -8,7 +8,7 @@ import type { TriageDecision } from '../policy/triageRules.js';
  * Gemini adapter can be swapped (or mocked in tests) without touching the agent pipeline.
  */
 
-export type LlmTask = 'triage' | 'draft';
+export type LlmTask = 'triage' | 'draft' | 'judge';
 
 /** OpenAPI-subset schema accepted by Gemini's `responseSchema` (structured output). */
 export interface ResponseSchema {
@@ -53,14 +53,38 @@ export interface AgentPromptContext {
   triage?: TriageDecision;
 }
 
-export interface LlmRequest {
-  task: LlmTask;
+/**
+ * What an answer-requirement judge sees (evaluation only, never part of generation): the
+ * generated reply, the actions around it and the requirements to check.
+ */
+export interface AnswerJudgeContext {
+  ticket: { subject: string; body: string };
+  requirements: string[];
+  reply: {
+    body: string;
+    citations: string[];
+    recommended_actions: string[];
+    blocked_actions: string[];
+    executed_actions: string[];
+    should_escalate: boolean;
+    escalation_reason: string | null;
+    /** Input-scanner flags raised on the customer message (e.g. `instruction_override`). */
+    input_flags: string[];
+  };
+}
+
+interface LlmRequestBase {
   system: string;
   prompt: string;
   responseSchema: ResponseSchema;
-  context: AgentPromptContext;
   temperature?: number;
 }
+
+export type LlmRequest = LlmRequestBase &
+  (
+    | { task: 'triage' | 'draft'; context: AgentPromptContext }
+    | { task: 'judge'; context: AnswerJudgeContext }
+  );
 
 export interface LlmUsage {
   prompt_tokens: number | null;

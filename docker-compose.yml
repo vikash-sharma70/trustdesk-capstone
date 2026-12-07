@@ -1,4 +1,4 @@
-# TrustDesk local / single-host stack: PostgreSQL + API.
+# TrustDesk local / single-host stack: PostgreSQL + API (which also serves the UI at /).
 # Usage:  cp .env.example .env  (fill in the secrets)  &&  docker compose up --build
 name: trustdesk
 
@@ -48,6 +48,9 @@ services:
       AI_RATE_LIMIT_MAX: ${AI_RATE_LIMIT_MAX:-20}
       RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-4}
       BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-Asia/Kolkata}
+      # Evals: answer judge (auto = LLM judge with Gemini, rules with mock) and parallel cases
+      EVAL_JUDGE: ${EVAL_JUDGE:-auto}
+      EVAL_CONCURRENCY: ${EVAL_CONCURRENCY:-2}
     ports:
       - '${API_PORT:-8080}:8080'
 
