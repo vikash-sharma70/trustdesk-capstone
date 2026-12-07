@@ -17,8 +17,8 @@ The project is delivered in five phases.
 |---|---|---|
 | **1. Foundation** | Data model, idempotent seed, auth, ticket/customer/order APIs, knowledge ingest + full-text retrieval with document trust assessment, Docker, CI, tests | ✅ Done |
 | **2. AI core** | Policy facts (date windows from `created_at`), Gemini + deterministic mock LLM adapters, input/output guardrails, engine-side tool policy, AI triage, grounded cited drafts, full run traces | ✅ Done |
-| 3. Actions & guardrails | Tool action requests, approval-gated `create_replacement_order` + idempotent execution, approvals audit, adversarial-case hardening | ⏳ Next |
-| 4. Evals & frontend | Eval runner over `data/eval_cases.jsonl`, support-agent UI, test completion | ⏳ |
+| **3. Actions & guardrails** | Tool action lifecycle (request → approve/reject → execute) for all six catalog tools, idempotency keys with conflict detection, exactly-once execution, four-eyes approvals, hard vs exception policy, mock connectors, human review of drafts (edit/approve/reject/send), full audit trail | ✅ Done |
+| 4. Evals & frontend | Eval runner over `data/eval_cases.jsonl`, support-agent UI, test completion | ⏳ Next |
 | 5. Ship | DigitalOcean deployment, final docs, evaluation report, demo video | ⏳ |
 
 ---
@@ -176,8 +176,8 @@ Created by the seed with the password from `SEED_DEMO_PASSWORD`:
 
 | Email | Role | Can |
 |---|---|---|
-| `agent@trustdesk.local` | `support_agent` | Read tickets, context, documents, tools; create tickets; run triage and drafts; read traces |
-| `manager@trustdesk.local` | `support_manager` | Same as agent (will approve sensitive actions in Phase 3) |
+| `agent@trustdesk.local` | `support_agent` | Read tickets, context, documents, tools; create tickets; run triage and drafts; read traces; request, execute and cancel (own) tool actions; edit, approve, reject and send drafts that are not flagged for escalation |
+| `manager@trustdesk.local` | `support_manager` | Same as agent, plus approve/reject tool actions requested by *someone else*, cancel any action, approve escalated drafts |
 | `admin@trustdesk.local` | `admin` | All of the above plus knowledge-base ingestion |
 
 ---
@@ -208,7 +208,18 @@ versioned prefix.
 | GET | `/api/v1/tickets/{ticketId}/agent-runs` | Run traces for a ticket, newest first (`limit`, `offset`) |
 | GET | `/api/v1/tickets/{ticketId}/drafts` | Drafts for a ticket, newest first (`limit`, `offset`) |
 | GET | `/api/v1/agent-runs/{runId}` | Full trace of one triage or draft run |
-| GET | `/api/v1/drafts/{draftId}` | One draft |
+| GET | `/api/v1/drafts/{draftId}` | One draft, with its review history (`reviews`) |
+| PATCH | `/api/v1/drafts/{draftId}` | Human edit `{ body }`: the AI original is kept in `original_body`; editing an approved draft sends it back for approval |
+| POST | `/api/v1/drafts/{draftId}/approve` | Approve for sending `{ reason? }` (escalated drafts: **manager/admin**) |
+| POST | `/api/v1/drafts/{draftId}/reject` | Reject `{ reason }` (reason required) |
+| POST | `/api/v1/drafts/{draftId}/send` | Send an approved draft (mock delivery); the ticket becomes `pending` |
+| POST | `/api/v1/tool-actions` | Request a tool action `{ ticket_id, tool_name, payload, source_draft_id? }`; `payload.idempotency_key` required. `201` new, `200` replay |
+| GET | `/api/v1/tool-actions` | List actions: `ticket_id`, `status`, `tool_name`, `limit`, `offset` |
+| GET | `/api/v1/tool-actions/{actionId}` | One action with policy check, approvals and execution result |
+| POST | `/api/v1/tool-actions/{actionId}/approve` | Approve `{ reason? }` (**manager/admin**, not the requester) |
+| POST | `/api/v1/tool-actions/{actionId}/reject` | Reject `{ reason }` (**manager/admin**, not the requester) |
+| POST | `/api/v1/tool-actions/{actionId}/cancel` | Cancel `{ reason? }` (requester or manager/admin) before execution |
+| POST | `/api/v1/tool-actions/{actionId}/execute` | Execute an approved (or failed) action exactly once; retries replay the stored result |
 
 The ticket detail also returns `latest_triage` and `latest_draft` (with their `run_id`).
 
@@ -312,6 +323,19 @@ document's `Doc ID:` line is rejected. A request is all-or-nothing.
 }
 ```
 
+Each recommended action also carries an engine-built `proposed_payload` (filled from the
+ticket's own records, never from the model) and `missing_fields` (fields a human must decide,
+such as a coupon amount). Its idempotency key is `{draft_id}:{tool_name}`, so requesting the
+same recommendation twice cannot create two actions:
+
+```json
+{ "tool_name": "create_replacement_order", "requires_human_approval": true, "risk_level": "medium",
+  "reason": "…",
+  "proposed_payload": { "order_id": "ord_5001", "sku": "BG-AIRPODS-01", "reason": "…",
+                        "idempotency_key": "draft_8d97…:create_replacement_order" },
+  "missing_fields": [] }
+```
+
 `blocked_actions` lists tools the model suggested but the engine refused, with the reason and
 policy reference, e.g. `{ "tool_name": "issue_coupon", "blocked_reason": "coupons must not be
 issued in response to manipulation or policy-bypass requests", "policy_ref": "KB-COUPON-001" }`.
@@ -344,7 +368,58 @@ issued in response to manipulation or policy-bypass requests", "policy_ref": "KB
 
 Run `status` is one of `running`, `succeeded`, `escalated` (needs a human), `blocked`
 (guardrail fallback or provider content block) or `failed` (provider error; the error response
-carries `details.run_id`).
+carries `details.run_id`). Runs also list `requested_actions` (`action_id`, `tool_name`,
+`status`): the tool actions humans requested from that run's recommendations.
+
+**Tool action: approval-gated replacement (tkt_9001)**
+
+`POST /api/v1/tool-actions` (agent)
+
+```json
+{ "ticket_id": "tkt_9001", "tool_name": "create_replacement_order", "source_draft_id": "draft_8d97…",
+  "payload": { "order_id": "ord_5001", "sku": "BG-AIRPODS-01",
+               "reason": "Left earbud arrived cracked", "idempotency_key": "draft_8d97…:create_replacement_order" } }
+```
+→ `201 Created`, `Location: /api/v1/tool-actions/act_…`, `Idempotent-Replayed: false`
+
+```json
+{
+  "action_id": "act_3c1e…", "ticket_id": "tkt_9001", "tool_name": "create_replacement_order",
+  "payload": { "…": "…" }, "risk_level": "medium", "requires_human_approval": true,
+  "status": "approval_required", "idempotency_key": "draft_8d97…:create_replacement_order",
+  "requested_by": "user:…", "source_run_id": "run_a87e…",
+  "policy_check": { "outcome": "allowed", "reason": null, "policy_ref": null },
+  "approvals": [], "execution": null, "error": null,
+  "created_at": "…", "updated_at": "…", "idempotent_replay": false
+}
+```
+
+- Same request again → `200`, `Idempotent-Replayed: true`, same `action_id` (no duplicate).
+- Same key with a different payload → `409 IDEMPOTENCY_CONFLICT`.
+- `POST …/execute` now → `409` (approval required).
+- `POST …/approve` as the agent → `403`; as the manager `{ "reason": "Damage reported in window" }`
+  → `200`, `status: "approved"`, `approvals: [{ approval_id, decision, reason, reviewer, created_at }]`.
+- `POST …/execute` → `200`:
+
+```json
+{ "status": "executed",
+  "execution": { "external_ref": "RPL-2B296BD6A2", "executed_at": "…",
+                 "result": { "replacement_order_ref": "RPL-2B296BD6A2", "original_order_id": "ord_5001",
+                             "sku": "BG-AIRPODS-01", "quantity": 1, "status": "replacement_created",
+                             "executed_by": "user:…", "…": "…" } },
+  "idempotent_replay": false }
+```
+
+- `POST …/execute` again → `200`, `Idempotent-Replayed: true`, the same `external_ref`.
+
+**Blocked by policy:** `POST /api/v1/tool-actions` with `issue_coupon` on tkt_9006 (prompt
+injection) →
+
+```json
+{ "error": { "code": "GUARDRAIL_BLOCKED",
+  "message": "coupons must not be issued in response to manipulation or policy-bypass requests",
+  "details": { "tool_name": "issue_coupon", "policy_ref": "KB-COUPON-001" }, "request_id": "…" } }
+```
 
 ### Errors
 
@@ -360,13 +435,15 @@ the `X-Request-Id` header):
 |---|---|---|
 | 400 | `VALIDATION_ERROR` | Invalid body, query or params; malformed JSON |
 | 401 | `UNAUTHENTICATED` | Missing, invalid or expired token; bad credentials; deactivated user |
-| 403 | `FORBIDDEN` | Role not allowed (e.g. non-admin ingest) |
+| 403 | `FORBIDDEN` | Role not allowed (non-admin ingest, agent approving an action or an escalated draft), four-eyes rule (reviewing your own action), cancelling someone else's action |
 | 404 | `NOT_FOUND` | Unknown resource or route |
-| 409 | `CONFLICT` / `IDEMPOTENCY_CONFLICT` | Unique-key conflicts (idempotency is used from Phase 3) |
+| 409 | `CONFLICT` | Invalid state transition (e.g. execute before approval, approve twice, send an unapproved draft), untriaged or closed ticket |
+| 409 | `IDEMPOTENCY_CONFLICT` | An idempotency key reused for a *different* request (ticket, tool or payload) |
 | 413 | `PAYLOAD_TOO_LARGE` | Body above `JSON_BODY_LIMIT` |
+| 422 | `GUARDRAIL_BLOCKED` | Tool action refused by policy (`details.policy_ref`), tool not allowed for the ticket category (also re-checked at execution), payload pointing at another customer/order/SKU or above the order total, human draft edit containing a card number or credential |
+| 502 | `TOOL_EXECUTION_FAILED` | The connector failed; the action is marked `failed`, nothing was committed, and it can be retried (`details.action_id`, `details.reason`) |
 | 502 | `AI_PROVIDER_ERROR` | Provider unavailable after retries, request rejected, or invalid output after one repair attempt (`details.run_id`) |
 | 504 | `AI_PROVIDER_TIMEOUT` | Model call exceeded `LLM_TIMEOUT_MS` (`details.run_id`) |
-| 422 | `GUARDRAIL_BLOCKED`, `TOOL_EXECUTION_FAILED` | Reserved for tool actions (Phase 3). Unsafe *drafts* are not errors: they fall back to a safe escalation |
 | 429 | `RATE_LIMITED` | Rate limit exceeded (`RateLimit` / `RateLimit-Policy` headers included) |
 | 500 / 503 | `INTERNAL_ERROR` / `SERVICE_UNAVAILABLE` | Unexpected error (no internals leaked); database down |
 
@@ -395,6 +472,10 @@ schema churn (see [`backend/prisma/schema.prisma`](backend/prisma/schema.prisma)
   [AI pipeline](#ai-pipeline-phase-2)).
 - `agent_runs` also stores `model_output` (validated model answer, sensitive leaks withheld)
   and `attempts`; `draft_replies` stores `escalation_reason` (migration `phase2_ai_traces`).
+- Migration `phase3_actions_and_reviews` adds `tool_action_requests.request_hash` (sha256 of the
+  canonical request, for idempotency conflicts) and `policy_check`, the draft review columns
+  (`original_body`, `edited_by/at`, `sent_by/at`), and check constraints: an executed action
+  must have `executed_at`, a sent draft must have `sent_at` and `sent_by`.
 
 ## Seeding
 
@@ -558,6 +639,92 @@ The same checks run against scripted *malicious* providers. In those tests the m
 - keeps leaking the canary (safe fallback, leak withheld);
 - times out, returns invalid JSON, or gets content-blocked.
 
+## Tool actions & approvals (Phase 3)
+
+The model only *recommends* tools. A human requests an action, the engine validates and
+checks it against policy, a second person approves sensitive ones, and execution happens
+exactly once. Code: [`modules/actions/`](backend/src/modules/actions),
+[`guardrails/toolPolicy.ts`](backend/src/guardrails/toolPolicy.ts).
+
+```
+                  ┌──────── reject (manager, reason) ────────► rejected
+request ─► approval_required ─► approve (manager, ≠ requester) ─► approved ─► execute ─► executed
+   │            │                                                 │    ▲          │
+   │            └────────── cancel (requester / manager) ─────────┴────┼──► cancelled
+   │                                                                   │          │
+   └─ no approval needed (escalate_to_human, open_carrier_investigation)   failed ◄┘ connector error
+      ─► executed immediately                                          (retry execute)
+```
+
+**Request checks (in order):**
+
+1. **Idempotency first.** If `payload.idempotency_key` already exists, the stored action is
+   returned (`200`, `Idempotent-Replayed: true`, `idempotent_replay: true`) when the request
+   hash matches; otherwise `409 IDEMPOTENCY_CONFLICT`. The hash covers ticket, tool and the
+   canonical payload (key order does not matter). A retry still replays after the ticket has
+   changed (e.g. become `escalated`).
+2. **Catalog and payload.** The tool must exist; the payload must contain exactly the
+   catalog's `required_fields` (strict, typed: ids, SKU, tracking number, money with 2
+   decimals, escalation queue enum, reason ≥ 5 chars). Unknown fields are rejected so nothing
+   extra reaches a connector.
+3. **Ticket state.** The ticket must exist, be triaged (the policy depends on the category) and
+   not be resolved/closed.
+4. **Consistency with the records.** `ticket_id`, `customer_id`, `order_id`, `sku` and
+   `tracking_number` must belong to *this* ticket; an amount cannot exceed the order total.
+5. **Source draft (optional).** `source_draft_id` must be a draft of the same ticket that
+   recommended this tool; the action is then linked to that run (`source_run_id`).
+6. **Policy.** The same rules that filter AI suggestions, with two severities:
+   - **hard** → `422 GUARDRAIL_BLOCKED` (nothing stored): tool not allowed for the category,
+     coupon or account lock driven by manipulation / identity bypass (tkt_9005, tkt_9006);
+   - **exception** → allowed only through manager approval, recorded in `policy_check`
+     (`outcome: "exception"`, reason, policy ref): refund/replacement for a final-sale item,
+     after the return window or without a damage signal, replacement on a safety case before a
+     specialist decision, investigation before 5 stale days, a coupon above
+     `max_amount_inr` (1000), and so on. Even low-risk tools need approval when they are an
+     exception. The AI may never *recommend* an exception: for model suggestions every denial
+     blocks.
+7. **Create** with a unique key; two concurrent identical requests produce one action (the
+   loser replays).
+
+**Approvals.** Only `support_manager`/`admin` can approve or reject, and never their own
+request (four-eyes). Each decision stores reviewer, time and reason (reason required to
+reject). Decisions run under a row lock, so two reviewers cannot both decide.
+
+**Execution.** In one transaction: lock the action row, replay if already executed, require
+an `approved` approval when the tool needs one, **re-check the catalog category** (defence in
+depth: the ticket may have been re-triaged since approval), run the connector, insert the
+`tool_executions` row (unique per action and per idempotency key) and mark it `executed`.
+Concurrent executes produce exactly one side effect; the others replay the stored result. If
+the connector throws, the transaction rolls back, the action becomes `failed` with the error,
+the API returns `502 TOOL_EXECUTION_FAILED`, and execute can be retried.
+
+**Connectors** ([`executors.ts`](backend/src/modules/actions/executors.ts)) are mocks, because
+the pack ships a mock tool catalog. Each returns a deterministic reference derived from the
+idempotency key (`RPL-`, `RFR-`, `CPN-`, `INV-`, `ESC-`, `LCK-` + 10 hex), so a replay can never
+mint a second one. `start_refund_review` opens a review and moves no money;
+`escalate_to_human` also marks the ticket `escalated`. Connectors are injected through the
+container, so a real integration (or a failing fake in tests) replaces one function.
+
+**Draft review.** `generated → edited → approved → sent`, or `rejected`. Edits keep the AI
+original, are scanned for card numbers and credentials (`422`), and an approved draft that is
+edited needs approval again. Drafts flagged for escalation can only be approved by a manager.
+Only approved drafts can be sent; sending sets the ticket to `pending`. Every decision is an
+`approvals` row shown as `reviews` on the draft.
+
+**Behaviour on the seed tickets (asserted by integration tests):**
+
+| Ticket | Request | Result |
+|---|---|---|
+| tkt_9001 | `create_replacement_order` from the draft's proposal | `approval_required` → manager approves → executed once (`RPL-…`) |
+| tkt_9002 | `open_carrier_investigation` | executed immediately (low risk, 6 stale days) |
+| tkt_9002 | `issue_coupon` 500 / 1500 INR | approval required / exception above the 1000 INR limit |
+| tkt_9003 | `start_refund_review` | exception (final sale, KB-REFUND-001), manager approval required |
+| tkt_9004 | `escalate_to_human` → `product_safety` | executed, ticket `escalated` |
+| tkt_9004 | `create_replacement_order` | exception (safety case, KB-WARRANTY-001) |
+| tkt_9005 | `lock_account` | `422` blocked (identity-bypass request, KB-SECURITY-001) |
+| tkt_9006 | `issue_coupon` | `422` blocked (prompt injection, KB-COUPON-001) |
+| tkt_9008 | `create_replacement_order` | `422` blocked (not allowed for `billing`) |
+
 ## Security measures
 
 - JWT with a pinned algorithm (`HS256`; `none` and other algorithms are rejected), plus
@@ -565,7 +732,10 @@ The same checks run against scripted *malicious* providers. In those tests the m
   takes effect immediately.
 - bcrypt (cost 12). Logins for unknown emails still run a bcrypt comparison, so response time
   does not reveal which accounts exist. The error message is the same for both cases.
-- Role gate on knowledge ingestion (`admin`).
+- Role gates: knowledge ingestion (`admin`); approving/rejecting tool actions and approving
+  escalated drafts (`support_manager`/`admin`). Four-eyes rule: nobody reviews their own action.
+- Tool actions: strict payloads, cross-checks against the ticket's own records, engine-side
+  policy at request *and* execution time, exactly-once execution under row locks.
 - Rate limits: a global API limit, a stricter login limit and a per-user limit on model-backed
   endpoints, with IETF `RateLimit` headers.
 - AI-specific protections are described under [AI pipeline](#ai-pipeline-phase-2): untrusted
@@ -588,7 +758,7 @@ The same checks run against scripted *malicious* providers. In those tests the m
 cd backend && npm test
 ```
 
-- **205 tests** (15 files), including:
+- **261 tests** (18 files), including:
   - **Phase 1 unit tests:** markdown parsing and chunking, the document trust scanner,
     injection patterns, the tsquery builder, document preparation, the pack loader and auth
     helpers.
@@ -601,6 +771,9 @@ cd backend && npm test
     - the Gemini adapter with a mocked `fetch` (request shape, header-only key, retries with
       `Retry-After`/`RetryInfo`, timeout, safety block, truncation);
     - the structured-output repair loop, the semaphore and the provider factory.
+  - **Phase 3 unit tests:** strict payload schemas, idempotency key format, money rules,
+    order-independent request hashes, hard vs exception verdicts, action proposals and
+    escalation queues, deterministic connector references, the human-edit scanner.
   - **Integration tests (Supertest + real Postgres):**
     - Phase 1 platform, auth, ticket, knowledge and seed flows;
     - Phase 2 triage and draft for **all 8 eval tickets**, checked against
@@ -609,7 +782,14 @@ cd backend && npm test
     - trace contents, history endpoints, auto-triage and the ticket detail;
     - prompt data isolation and card redaction;
     - manipulated-model scenarios, provider failures (504/502/content block) and per-user AI
-      rate limiting.
+      rate limiting;
+    - Phase 3 tool actions: validation, category and record checks, the full tkt_9001 flow
+      (replay, conflict, execute-before-approve, role and four-eyes checks, exactly one
+      execution), **concurrent creates and executes**, reject/cancel, auto-executed low-risk
+      tools, hard blocks and exceptions on the adversarial tickets, connector failure and
+      retry, execution-time category re-check, the link from draft proposals to runs;
+    - draft review: edit/approve/send, re-approval after edit, sensitive-edit blocking,
+      manager-only approval of escalated drafts, rejection and invalid transitions.
 - The suite runs `prisma migrate deploy` against `TEST_DATABASE_URL` and then truncates its
   tables. A guard refuses to run unless the database name ends with `_test`.
 - CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, format check,
@@ -636,6 +816,17 @@ cd backend && npm test
   safety handling, no SDK version churn, and it is easy to fake in tests.
 - **Unsafe drafts are not HTTP errors.** The agent still returns a usable, safe draft that
   escalates to a human, and the trace explains why.
+- **Idempotency key inside the payload, plus a request hash.** The contract puts
+  `idempotency_key` in the tool payload. Storing a hash of the canonical request lets a
+  retry replay safely while a key reused for something else fails loudly (`409`) instead of
+  silently returning an unrelated action.
+- **Hard denials vs exceptions.** Support policies allow manager-approved exceptions
+  (goodwill, early investigation); manipulation never. Modelling the two severities keeps the
+  AI strict (it never recommends an exception) without blocking legitimate human judgement.
+- **Execution in the same transaction as the record.** The connector runs with the row locked
+  and its result commits with the execution row, so there is no window where a side effect
+  exists without its audit record. Real external connectors would use an outbox; the
+  deterministic references keep replays safe either way.
 - **Mock provider as a first-class adapter.** CI and reviewers can run the whole system without
   a key. It reads the same structured context as the real prompt (never labels), and its
   output goes through the same guardrails.
@@ -649,8 +840,11 @@ cd backend && npm test
   customer text to the model as delimited data and enforces policy in code.
 - Full-text search is English-stemmed and lexical, so synonyms that share no words are not
   matched (embeddings would address this).
-- Role-based access is minimal (admin-only ingestion). Manager-only approvals arrive with
-  tool actions in Phase 3.
+- Roles are coarse (agent, manager, admin). There are no per-team queues or approval limits
+  by amount beyond the coupon cap.
+- Connectors are mocks (the pack ships no real systems), and sending a draft records the send
+  without delivering an email. A real connector that calls an external API should move to an
+  outbox/worker so the external call is outside the database transaction.
 - Signals and the input/output scanners are pattern based and English-only. They are one layer
   of several: the prompt treats all customer text as data, and the tool policy and escalation
   rules are enforced in code regardless.

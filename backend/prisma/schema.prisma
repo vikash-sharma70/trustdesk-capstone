@@ -328,6 +328,11 @@ model ToolActionRequest {
   requiresHumanApproval Boolean          @map("requires_human_approval")
   status                ToolActionStatus
   idempotencyKey        String           @unique @map("idempotency_key")
+  /// SHA-256 of the canonical request (ticket, tool, payload): detects key reuse for a
+  /// different request.
+  requestHash           String           @map("request_hash") @db.Char(64)
+  /// Request-time policy evaluation: verdict (allowed | exception), reason, policy reference.
+  policyCheck           Json             @default("{}") @map("policy_check")
   /// `user:<uuid>` or `system:<component>`
   requestedBy           String           @map("requested_by")
   sourceRunId           String?          @map("source_run_id")
@@ -409,6 +414,12 @@ model DraftReply {
   recommendedActions Json        @default("[]") @map("recommended_actions")
   shouldEscalate     Boolean     @map("should_escalate")
   escalationReason   String?     @map("escalation_reason")
+  /// AI-generated text, preserved on the first human edit (`body` then holds the edit).
+  originalBody       String?     @map("original_body")
+  editedBy           String?     @map("edited_by")
+  editedAt           DateTime?   @map("edited_at") @db.Timestamptz(3)
+  sentBy             String?     @map("sent_by")
+  sentAt             DateTime?   @map("sent_at") @db.Timestamptz(3)
   createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
   ticket             Ticket      @relation(fields: [ticketId], references: [ticketId], onDelete: Restrict)

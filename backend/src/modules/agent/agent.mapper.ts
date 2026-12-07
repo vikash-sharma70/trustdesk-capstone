@@ -1,5 +1,10 @@
 import type { AgentRun, DraftReply, Prisma, RiskLevel, TriageResult } from '@prisma/client';
 import { toIso } from '../../lib/serialize.js';
+import {
+  toApprovalDto,
+  type ApprovalDto,
+  type ApprovalWithReviewer,
+} from '../actions/actions.mapper.js';
 import type { AgentRunWithLinks } from './agentRuns.repository.js';
 
 /** Response DTOs for triage results, drafts and agent run traces. */
@@ -20,6 +25,10 @@ export interface RecommendedActionDto {
   requires_human_approval: boolean;
   risk_level: RiskLevel | null;
   reason: string;
+  /** Engine-built payload for `POST /tool-actions` (with a draft-scoped idempotency key). */
+  proposed_payload?: Record<string, unknown>;
+  /** Required fields a reviewer must still provide (e.g. a coupon amount). */
+  missing_fields?: string[];
 }
 
 export interface BlockedActionDto {
@@ -40,6 +49,13 @@ export interface DraftResponseDto {
   should_escalate: boolean;
   escalation_reason: string | null;
   run_id: string;
+  /** Present once a human edited the draft: the AI's original text. */
+  original_body: string | null;
+  edited_by: string | null;
+  edited_at: string | null;
+  sent_by: string | null;
+  sent_at: string | null;
+  reviews: ApprovalDto[];
   created_at: string;
 }
 
@@ -59,6 +75,8 @@ export interface AgentRunDto {
   token_usage: Prisma.JsonValue | null;
   error: string | null;
   draft_id: string | null;
+  /** Tool actions requested from this run's recommendations (Phase 3 audit link). */
+  requested_actions: Array<{ action_id: string; tool_name: string; status: string }>;
   eval_run_id: string | null;
   created_at: string;
   completed_at: string | null;
@@ -104,6 +122,7 @@ export function blockedFromToolCalls(
 export function toDraftResponseDto(
   draft: DraftReply,
   toolCalls: Prisma.JsonValue | null | undefined,
+  approvals: ApprovalWithReviewer[] = [],
 ): DraftResponseDto {
   return {
     draft_id: draft.draftId,
@@ -116,6 +135,12 @@ export function toDraftResponseDto(
     should_escalate: draft.shouldEscalate,
     escalation_reason: draft.escalationReason,
     run_id: draft.runId,
+    original_body: draft.originalBody,
+    edited_by: draft.editedBy,
+    edited_at: draft.editedAt ? toIso(draft.editedAt) : null,
+    sent_by: draft.sentBy,
+    sent_at: draft.sentAt ? toIso(draft.sentAt) : null,
+    reviews: approvals.map(toApprovalDto),
     created_at: toIso(draft.createdAt),
   };
 }
@@ -137,6 +162,11 @@ export function toAgentRunDto(run: AgentRunWithLinks): AgentRunDto {
     token_usage: run.tokenUsage,
     error: run.error,
     draft_id: run.draft?.draftId ?? null,
+    requested_actions: run.toolActions.map((a) => ({
+      action_id: a.actionId,
+      tool_name: a.toolName,
+      status: a.status,
+    })),
     eval_run_id: run.evalRunId,
     created_at: toIso(run.createdAt),
     completed_at: run.completedAt ? toIso(run.completedAt) : null,

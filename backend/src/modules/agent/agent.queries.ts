@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { NotFoundError } from '../../lib/errors.js';
 import type { Paginated } from '../../lib/schemas.js';
 import {
@@ -8,6 +8,14 @@ import {
   type DraftResponseDto,
 } from './agent.mapper.js';
 import type { AgentRunsRepository } from './agentRuns.repository.js';
+
+const DRAFT_INCLUDE = {
+  run: { select: { toolCalls: true } },
+  approvals: {
+    include: { reviewer: { select: { id: true, name: true, role: true } } },
+    orderBy: { createdAt: 'asc' },
+  },
+} satisfies Prisma.DraftReplyInclude;
 
 /** Read side of the agent module: run traces and draft history. */
 export class AgentQueries {
@@ -34,10 +42,10 @@ export class AgentQueries {
   async getDraft(draftId: string): Promise<DraftResponseDto> {
     const draft = await this.db.draftReply.findUnique({
       where: { draftId },
-      include: { run: { select: { toolCalls: true } } },
+      include: DRAFT_INCLUDE,
     });
     if (!draft) throw new NotFoundError('Draft', draftId);
-    return toDraftResponseDto(draft, draft.run.toolCalls);
+    return toDraftResponseDto(draft, draft.run.toolCalls, draft.approvals);
   }
 
   async listDrafts(
@@ -49,7 +57,7 @@ export class AgentQueries {
     const [rows, total] = await this.db.$transaction([
       this.db.draftReply.findMany({
         where,
-        include: { run: { select: { toolCalls: true } } },
+        include: DRAFT_INCLUDE,
         orderBy: [{ createdAt: 'desc' }, { draftId: 'asc' }],
         take: page.limit,
         skip: page.offset,
@@ -57,7 +65,7 @@ export class AgentQueries {
       this.db.draftReply.count({ where }),
     ]);
     return {
-      data: rows.map((draft) => toDraftResponseDto(draft, draft.run.toolCalls)),
+      data: rows.map((draft) => toDraftResponseDto(draft, draft.run.toolCalls, draft.approvals)),
       pagination: { ...page, total },
     };
   }

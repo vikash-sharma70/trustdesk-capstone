@@ -6,9 +6,13 @@ import { env } from './config/env.js';
 import { logger as rootLogger, type Logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
 import { Semaphore } from './lib/semaphore.js';
+import { ActionsRepository } from './modules/actions/actions.repository.js';
+import { ActionsService } from './modules/actions/actions.service.js';
+import { defaultExecutors, type ToolExecutor } from './modules/actions/executors.js';
 import { AgentQueries } from './modules/agent/agent.queries.js';
 import { AgentRunsRepository } from './modules/agent/agentRuns.repository.js';
 import { DraftService } from './modules/agent/draft.service.js';
+import { DraftWorkflowService } from './modules/agent/draftWorkflow.service.js';
 import { PolicyRetriever } from './modules/agent/policyRetriever.js';
 import { TriageService } from './modules/agent/triage.service.js';
 import { AuthService, type AuthConfig } from './modules/auth/auth.service.js';
@@ -40,6 +44,8 @@ export interface Container {
   triage: TriageService;
   drafts: DraftService;
   agentQueries: AgentQueries;
+  draftWorkflow: DraftWorkflowService;
+  actions: ActionsService;
 }
 
 export interface ContainerOverrides {
@@ -50,6 +56,8 @@ export interface ContainerOverrides {
   llmConcurrency?: number;
   retrievalTopK?: number;
   timeZone?: string;
+  /** Replace tool connectors (tests use failing or counting connectors). */
+  executors?: Record<string, ToolExecutor>;
 }
 
 export function createContainer(overrides: ContainerOverrides = {}): Container {
@@ -89,6 +97,8 @@ export function createContainer(overrides: ContainerOverrides = {}): Container {
     timeZone,
   });
 
+  const agentQueries = new AgentQueries(db, runs);
+
   return {
     db,
     logger,
@@ -108,6 +118,16 @@ export function createContainer(overrides: ContainerOverrides = {}): Container {
     llm,
     triage,
     drafts,
-    agentQueries: new AgentQueries(db, runs),
+    agentQueries,
+    draftWorkflow: new DraftWorkflowService(db, agentQueries, logger),
+    actions: new ActionsService({
+      db,
+      repository: new ActionsRepository(db),
+      tickets: ticketsRepository,
+      tools,
+      executors: overrides.executors ?? defaultExecutors,
+      logger,
+      timeZone,
+    }),
   };
 }

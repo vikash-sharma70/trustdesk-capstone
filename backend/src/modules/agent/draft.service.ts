@@ -22,6 +22,7 @@ import type { Logger } from '../../lib/logger.js';
 import { applyTriageRules, type TriageDecision } from '../../policy/triageRules.js';
 import type { TicketsRepository } from '../tickets/tickets.repository.js';
 import type { ToolsService } from '../tools/tools.service.js';
+import { buildProposal } from '../actions/proposals.js';
 import { analyseTicket, firstName } from './agent.context.js';
 import {
   toDraftResponseDto,
@@ -261,6 +262,7 @@ export class DraftService {
           source: 'engine',
         });
       }
+      const draftId = newId('draft');
       const recommendedActions: RecommendedActionDto[] = toolCalls
         .filter((t) => t.status === 'recommended')
         .map((t) => ({
@@ -268,6 +270,16 @@ export class DraftService {
           requires_human_approval: t.requires_human_approval,
           risk_level: t.risk_level,
           reason: t.reason,
+          ...buildProposal({
+            toolName: t.tool_name,
+            requiredFields: catalog.get(t.tool_name)?.requiredFields ?? [],
+            reason: t.reason,
+            draftId,
+            ticket,
+            category: triageDecision.category,
+            signals: analysis.signals,
+            scan: analysis.scan,
+          }),
         }));
 
       const status = fallback ? 'blocked' : shouldEscalate ? 'escalated' : 'succeeded';
@@ -290,7 +302,6 @@ export class DraftService {
         outcome: status,
       };
 
-      const draftId = newId('draft');
       const draft = await db.$transaction(async (tx) => {
         await tx.agentRun.update({
           where: { runId },

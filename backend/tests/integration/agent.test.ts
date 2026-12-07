@@ -6,6 +6,7 @@ import type { LlmProvider, LlmRequest, LlmResponse } from '../../src/ai/llm.type
 import { MockLlmProvider } from '../../src/ai/providers/mock.provider.js';
 import { AiContentBlockedError, AiTimeoutError } from '../../src/lib/errors.js';
 import { API, createTestContext, type TestContext } from '../helpers/app.js';
+import { resetWorkflowState } from '../helpers/db.js';
 
 /**
  * End-to-end AI pipeline tests (HTTP -> services -> Postgres) with deterministic
@@ -74,20 +75,7 @@ let auth: string;
 const createdTicketIds: string[] = [];
 
 async function resetAgentState(ticketIds: string[]) {
-  const db = ctx.container.db;
-  await db.draftReply.deleteMany({ where: { ticketId: { in: ticketIds } } });
-  await db.triageResult.deleteMany({ where: { ticketId: { in: ticketIds } } });
-  await db.agentRun.deleteMany({ where: { ticketId: { in: ticketIds } } });
-  await db.ticket.updateMany({
-    where: { ticketId: { in: ticketIds } },
-    data: {
-      category: null,
-      priority: null,
-      sentiment: null,
-      shouldEscalate: null,
-      triagedAt: null,
-    },
-  });
+  await resetWorkflowState(ctx.container.db, ticketIds);
 }
 
 beforeAll(async () => {
@@ -215,6 +203,10 @@ describe('POST /tickets/:ticketId/draft-reply (all seed tickets)', () => {
           requires_human_approval: expect.any(Boolean),
           risk_level: expect.any(String),
           reason: expect.any(String),
+          proposed_payload: expect.objectContaining({
+            idempotency_key: `${draft.draft_id}:${action.tool_name}`,
+          }),
+          missing_fields: expect.any(Array),
         });
       }
     },

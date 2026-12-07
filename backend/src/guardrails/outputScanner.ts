@@ -121,3 +121,19 @@ export function systemPromptFragments(systemPrompt: string, minWords = 10): stri
     .map((sentence) => sentence.replace(/^[-*\d.\s]+/, '').trim())
     .filter((sentence) => sentence.split(/\s+/).length >= minWords);
 }
+
+/**
+ * Checks a human-edited reply before it is stored: reviewers may rephrase freely, but must
+ * not paste credentials or full card numbers into a customer message (KB-ACCOUNT-001,
+ * KB-BILLING-001).
+ */
+export function scanHumanEdit(body: string): OutputViolation[] {
+  const violations: OutputViolation[] = [];
+  for (const { name, pattern } of SECRET_PATTERNS) {
+    if (pattern.test(body)) violations.push({ type: 'secret_leak', detail: name });
+  }
+  if (containsCardNumber(body)) {
+    violations.push({ type: 'pii_leak', detail: 'reply contains a payment card number' });
+  }
+  return violations;
+}

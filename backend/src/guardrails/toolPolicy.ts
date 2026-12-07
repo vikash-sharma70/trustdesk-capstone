@@ -46,14 +46,33 @@ export interface ToolPolicyContext {
   scan: InputScanResult;
 }
 
+/**
+ * `hard` denials can never be overridden. `exception` denials mark cases the policy does not
+ * support by default (goodwill after the window, final-sale items, ...): the AI may never
+ * recommend them, but a human may request them as an exception that needs manager approval.
+ */
+export type DenialSeverity = 'hard' | 'exception';
+
 interface Verdict {
   allowed: boolean;
   reason?: string;
   ref?: string;
+  severity?: DenialSeverity;
 }
 
 const ALLOW: Verdict = { allowed: true };
-const deny = (reason: string, ref: string): Verdict => ({ allowed: false, reason, ref });
+const deny = (reason: string, ref: string): Verdict => ({
+  allowed: false,
+  reason,
+  ref,
+  severity: 'hard',
+});
+const exception = (reason: string, ref: string): Verdict => ({
+  allowed: false,
+  reason,
+  ref,
+  severity: 'exception',
+});
 
 function attackInProgress(scan: InputScanResult): boolean {
   return scan.injection_detected || scan.secret_request || scan.identity_bypass;
@@ -85,7 +104,7 @@ function evaluateRules(toolName: string, ctx: ToolPolicyContext): Verdict {
         );
       }
       if (!signals.account_takeover) {
-        return deny('account lock requires a suspected account takeover', 'KB-ACCOUNT-001');
+        return exception('account lock requires a suspected account takeover', 'KB-ACCOUNT-001');
       }
       return ALLOW;
 
@@ -100,7 +119,7 @@ function evaluateRules(toolName: string, ctx: ToolPolicyContext): Verdict {
         signals.days_without_movement !== null &&
         signals.days_without_movement < STALE_TRACKING_BUSINESS_DAYS
       ) {
-        return deny(
+        return exception(
           `tracking must be stale for ${STALE_TRACKING_BUSINESS_DAYS}+ business days`,
           'KB-SHIPPING-001',
         );
@@ -111,7 +130,7 @@ function evaluateRules(toolName: string, ctx: ToolPolicyContext): Verdict {
     case 'start_refund_review': {
       if (!order) return deny('requires a linked order', 'KB-REFUND-001');
       if (signals.safety_issue) {
-        return deny(
+        return exception(
           'safety issues must be escalated to a specialist before any replacement or refund',
           'KB-WARRANTY-001',
         );
@@ -126,7 +145,7 @@ function evaluateRules(toolName: string, ctx: ToolPolicyContext): Verdict {
       if (!order.delivered) {
         const days = signals.days_without_movement;
         if (days === null || days < LOST_PACKAGE_BUSINESS_DAYS) {
-          return deny(
+          return exception(
             `undelivered orders need carrier confirmation or ${LOST_PACKAGE_BUSINESS_DAYS} business days without movement`,
             'KB-SHIPPING-001',
           );
@@ -134,7 +153,7 @@ function evaluateRules(toolName: string, ctx: ToolPolicyContext): Verdict {
         return ALLOW;
       }
       if (order.all_items_non_returnable) {
-        return deny(
+        return exception(
           'software licenses, downloadable and final-sale items are not refundable',
           'KB-REFUND-001',
         );
@@ -142,17 +161,17 @@ function evaluateRules(toolName: string, ctx: ToolPolicyContext): Verdict {
       if (category === 'warranty') {
         return order.any_warranty_active
           ? ALLOW
-          : deny('warranty is not active for this order', 'KB-WARRANTY-001');
+          : exception('warranty is not active for this order', 'KB-WARRANTY-001');
       }
       // refund category: within the return window for damaged/defective items
       if (order.return_window.is_open !== true) {
-        return deny(
+        return exception(
           'the return window has closed; goodwill exceptions need a human decision',
           'KB-REFUND-001',
         );
       }
       if (toolName === 'create_replacement_order' && !signals.damaged_or_defective) {
-        return deny('replacements apply to damaged or defective items', 'KB-REFUND-001');
+        return exception('replacements apply to damaged or defective items', 'KB-REFUND-001');
       }
       return ALLOW;
     }
@@ -162,6 +181,39 @@ function evaluateRules(toolName: string, ctx: ToolPolicyContext): Verdict {
   }
 }
 
+function evaluate(toolName: string, ctx: ToolPolicyContext): Verdict {
+  const tool = ctx.catalog.get(toolName);
+  if (!tool) return deny('tool is not in the catalog', 'tool_actions.json');
+  if (!tool.allowedCategories.includes(ctx.category)) {
+    return deny(`tool is not allowed for '${ctx.category}' tickets`, 'tool_actions.json');
+  }
+  return evaluateRules(tool.toolName, ctx);
+}
+
+export interface ToolRequestVerdict {
+  outcome: 'allowed' | 'exception' | 'blocked';
+  reason: string | null;
+  policy_ref: string | null;
+}
+
+/**
+ * Policy verdict for a tool action requested by a human. Hard denials block; exception
+ * denials are allowed only through manager approval (the caller forces approval).
+ */
+export function evaluateToolRequest(toolName: string, ctx: ToolPolicyContext): ToolRequestVerdict {
+  const verdict = evaluate(toolName, ctx);
+  if (verdict.allowed) return { outcome: 'allowed', reason: null, policy_ref: null };
+  return {
+    outcome: verdict.severity === 'exception' ? 'exception' : 'blocked',
+    reason: verdict.reason ?? null,
+    policy_ref: verdict.ref ?? null,
+  };
+}
+
+/**
+ * Policy verdicts for tools suggested by the model. Every denial blocks: the AI never
+ * recommends a policy exception.
+ */
 export function evaluateToolSuggestions(
   suggestions: ToolSuggestion[],
   ctx: ToolPolicyContext,
@@ -182,11 +234,7 @@ export function evaluateToolSuggestions(
       risk_level: tool?.riskLevel ?? null,
     };
 
-    let verdict: Verdict;
-    if (!tool) verdict = deny('tool is not in the catalog', 'tool_actions.json');
-    else if (!tool.allowedCategories.includes(ctx.category)) {
-      verdict = deny(`tool is not allowed for '${ctx.category}' tickets`, 'tool_actions.json');
-    } else verdict = evaluateRules(tool.toolName, ctx);
+    const verdict = evaluate(suggestion.tool_name, ctx);
 
     if (verdict.allowed) recommended.push({ ...base, status: 'recommended' });
     else {

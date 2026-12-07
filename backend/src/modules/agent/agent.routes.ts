@@ -1,27 +1,42 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
-import { paginationQuery, resourceId } from '../../lib/schemas.js';
+import { paginationQuery, resourceId, storableText } from '../../lib/schemas.js';
 import { currentUser } from '../../middleware/authenticate.js';
 import { parseInput } from '../../lib/validation.js';
 import { actorOf } from '../auth/auth.types.js';
 import type { AgentQueries } from './agent.queries.js';
 import type { DraftService } from './draft.service.js';
+import type { DraftWorkflowService } from './draftWorkflow.service.js';
 import type { TriageService } from './triage.service.js';
 
 const ticketParams = z.object({ ticketId: resourceId });
 const runParams = z.object({ runId: resourceId });
 const draftParams = z.object({ draftId: resourceId });
+const reviewReason = storableText(1000).refine(
+  (v) => v.trim().length >= 3,
+  'must be at least 3 characters',
+);
+const editDraftSchema = z.object({ body: storableText(5000) }).strict();
+const approveDraftSchema = z.object({ reason: reviewReason.optional() }).strict();
+const rejectDraftSchema = z.object({ reason: reviewReason }).strict();
 
 export interface AgentRouterDeps {
   triage: TriageService;
   drafts: DraftService;
   queries: AgentQueries;
+  workflow: DraftWorkflowService;
   /** Per-user limiter for model-backed endpoints (they are slow and cost quota). */
   aiLimiter: RequestHandler;
 }
 
 /** Mounted at the API root (paths span `/tickets`, `/agent-runs` and `/drafts`). */
-export function createAgentRouter({ triage, drafts, queries, aiLimiter }: AgentRouterDeps): Router {
+export function createAgentRouter({
+  triage,
+  drafts,
+  queries,
+  workflow,
+  aiLimiter,
+}: AgentRouterDeps): Router {
   const router = Router();
 
   /** POST /tickets/:ticketId/triage -> classify category, priority, sentiment, escalation. */
@@ -60,6 +75,33 @@ export function createAgentRouter({ triage, drafts, queries, aiLimiter }: AgentR
   router.get('/drafts/:draftId', async (req, res) => {
     const { draftId } = parseInput(draftParams, req.params);
     res.json(await queries.getDraft(draftId));
+  });
+
+  /** PATCH /drafts/:draftId -> human edit (AI original kept; approved drafts need re-approval). */
+  router.patch('/drafts/:draftId', async (req, res) => {
+    const { draftId } = parseInput(draftParams, req.params);
+    const { body } = parseInput(editDraftSchema, req.body);
+    res.json(await workflow.edit(draftId, currentUser(req), body));
+  });
+
+  /** POST /drafts/:draftId/approve -> approve for sending (escalated drafts: managers only). */
+  router.post('/drafts/:draftId/approve', async (req, res) => {
+    const { draftId } = parseInput(draftParams, req.params);
+    const { reason } = parseInput(approveDraftSchema, req.body ?? {});
+    res.json(await workflow.approve(draftId, currentUser(req), reason));
+  });
+
+  /** POST /drafts/:draftId/reject -> reject with a reason. */
+  router.post('/drafts/:draftId/reject', async (req, res) => {
+    const { draftId } = parseInput(draftParams, req.params);
+    const { reason } = parseInput(rejectDraftSchema, req.body ?? {});
+    res.json(await workflow.reject(draftId, currentUser(req), reason));
+  });
+
+  /** POST /drafts/:draftId/send -> send an approved draft (mock delivery). */
+  router.post('/drafts/:draftId/send', async (req, res) => {
+    const { draftId } = parseInput(draftParams, req.params);
+    res.json(await workflow.send(draftId, currentUser(req)));
   });
 
   return router;

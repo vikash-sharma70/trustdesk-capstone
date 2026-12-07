@@ -94,3 +94,24 @@ export class AiContentBlockedError extends AiProviderError {
     super('The AI provider blocked the content', { reason });
   }
 }
+
+/** A guardrail refused the operation (policy, catalog or payload rule). */
+export class GuardrailBlockedError extends AppError {
+  constructor(message: string, details?: unknown) {
+    super(422, ErrorCode.GUARDRAIL_BLOCKED, message, details);
+  }
+}
+
+/** An idempotency key was reused for a different request. */
+export class IdempotencyConflictError extends AppError {
+  constructor(message: string, details?: unknown) {
+    super(409, ErrorCode.IDEMPOTENCY_CONFLICT, message, details);
+  }
+}
+
+/** A tool connector failed while executing an approved action. */
+export class ToolExecutionError extends AppError {
+  constructor(message: string, details?: unknown) {
+    super(502, ErrorCode.TOOL_EXECUTION_FAILED, message, details);
+  }
+}

@@ -8,6 +8,7 @@ import { authenticate, requireRole } from './middleware/authenticate.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createRateLimiter, userKey, type RateLimitOptions } from './middleware/rateLimit.js';
 import { resolveRequestId } from './middleware/requestId.js';
+import { createActionsRouter } from './modules/actions/actions.routes.js';
 import { createAgentRouter } from './modules/agent/agent.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCustomersRouter } from './modules/customers/customers.routes.js';
@@ -62,7 +63,7 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
         origin: corsOrigins,
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
         allowedHeaders: ['Authorization', 'Content-Type', 'X-Request-Id'],
-        exposedHeaders: ['X-Request-Id', 'Location'],
+        exposedHeaders: ['X-Request-Id', 'Location', 'Idempotent-Replayed'],
         maxAge: 600,
       }),
     );
@@ -104,10 +105,17 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
   );
   api.use('/tools', createToolsRouter(container.tools));
   api.use(
+    '/tool-actions',
+    createActionsRouter(container.actions, {
+      requireApprover: requireRole('support_manager', 'admin'),
+    }),
+  );
+  api.use(
     createAgentRouter({
       triage: container.triage,
       drafts: container.drafts,
       queries: container.agentQueries,
+      workflow: container.draftWorkflow,
       aiLimiter: createRateLimiter({
         ...(options.aiRateLimit ?? {
           windowMs: env.AI_RATE_LIMIT_WINDOW_MS,

@@ -45,6 +45,15 @@ export function finishRunData(input: FinishRunInput): Prisma.AgentRunUpdateInput
   };
 }
 
+const RUN_LINKS = {
+  triageResult: { select: { id: true } },
+  draft: { select: { draftId: true } },
+  toolActions: {
+    select: { actionId: true, toolName: true, status: true },
+    orderBy: { createdAt: 'asc' },
+  },
+} satisfies Prisma.AgentRunInclude;
+
 export class AgentRunsRepository {
   constructor(private readonly db: PrismaClient) {}
 
@@ -71,7 +80,7 @@ export class AgentRunsRepository {
   findById(runId: string) {
     return this.db.agentRun.findUnique({
       where: { runId },
-      include: { triageResult: { select: { id: true } }, draft: { select: { draftId: true } } },
+      include: RUN_LINKS,
     });
   }
 
@@ -80,7 +89,7 @@ export class AgentRunsRepository {
     const [rows, total] = await this.db.$transaction([
       this.db.agentRun.findMany({
         where,
-        include: { triageResult: { select: { id: true } }, draft: { select: { draftId: true } } },
+        include: RUN_LINKS,
         orderBy: [{ createdAt: 'desc' }, { runId: 'asc' }],
         take: page.limit,
         skip: page.offset,
