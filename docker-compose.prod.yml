@@ -1,0 +1,55 @@
+# Production overlay for a single server (e.g. a DigitalOcean Droplet): HTTPS via Caddy in
+# front of the API. Only Caddy is published (80/443); the API and the database stay on the
+# private compose network.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#   (or simply: ./deploy/deploy.sh)
+#
+# Requires Docker Compose >= 2.24 (`!reset`). See docs/DEPLOYMENT.md.
+name: trustdesk
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '5'
+
+services:
+  db:
+    restart: always
+    logging: *logging
+
+  api:
+    restart: always
+    # Not reachable from the internet directly: Caddy proxies to api:8080.
+    ports: !reset []
+    expose:
+      - '8080'
+    environment:
+      # Exactly one proxy (Caddy) sits in front: needed for correct client IPs in rate limits.
+      TRUST_PROXY: '1'
+      # The UI is served by the API on the same origin, so no cross-origin access is needed.
+      CORS_ORIGINS: ''
+    logging: *logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: always
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env (e.g. trustdesk.example.com or <ip>.sslip.io)}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:

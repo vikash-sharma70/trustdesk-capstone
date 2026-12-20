@@ -1,0 +1,18 @@
+{
+  "name": "trustdesk-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-end tests against a running TrustDesk deployment (API smoke + browser UI)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "smoke": "node smoke.mjs",
+    "test:ui": "playwright test",
+    "test": "node smoke.mjs && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

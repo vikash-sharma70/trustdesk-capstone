@@ -7,8 +7,11 @@ import type {
   EvalCase,
   EvalRun,
   EvalRunSummary,
+  Feedback,
+  FeedbackSummary,
   LoginResponse,
   Paginated,
+  RunFeedback,
   SearchResult,
   TicketDetail,
   TicketListItem,
@@ -98,6 +101,17 @@ export const api = {
     post<EvalRun>('/eval-runs', input),
   cancelEvalRun: (evalRunId: string) =>
     post<EvalRun>(`/eval-runs/${encodeURIComponent(evalRunId)}/cancel`),
+  runFeedback: (runId: string) =>
+    get<RunFeedback>(`/agent-runs/${encodeURIComponent(runId)}/feedback`),
+  rateRun: async (runId: string, input: { rating: number; comment?: string | null }) =>
+    (
+      await request<Feedback>(`/agent-runs/${encodeURIComponent(runId)}/feedback`, {
+        method: 'PUT',
+        body: input,
+      })
+    ).data,
+  feedbackSummary: () => get<FeedbackSummary>('/feedback/summary'),
+
   evalReport: async (evalRunId: string) =>
     (await request<string>(`/eval-runs/${encodeURIComponent(evalRunId)}/report`, { text: true }))
       .data,

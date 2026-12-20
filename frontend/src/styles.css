@@ -828,3 +828,51 @@ textarea:focus,
   justify-content: center;
   padding: 0.6rem;
 }
+
+/* Feedback (star ratings) */
+.feedback {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.feedback-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.feedback-label {
+  font-weight: 600;
+}
+.stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.star {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--border);
+  cursor: pointer;
+}
+.star-on {
+  color: #e0a100;
+}
+.star:focus-visible {
+  outline: 2px solid var(--primary);
+  border-radius: 4px;
+}
+.feedback-comment {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.feedback-summary {
+  margin: 6px 0 0;
+}
+.low-ratings {
+  margin: 0;
+  padding-left: 18px;
+}

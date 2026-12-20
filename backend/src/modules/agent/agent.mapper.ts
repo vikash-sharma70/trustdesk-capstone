@@ -1,3 +1,4 @@
+import { estimateCost, type CostEstimate } from '../../ai/pricing.js';
 import type { AgentRun, DraftReply, Prisma, RiskLevel, TriageResult } from '@prisma/client';
 import { toIso } from '../../lib/serialize.js';
 import {
@@ -73,6 +74,8 @@ export interface AgentRunDto {
   attempts: number;
   latency_ms: number | null;
   token_usage: Prisma.JsonValue | null;
+  /** Estimated USD cost at the model's paid list price (`null` if unknown). */
+  cost_estimate: CostEstimate | null;
   error: string | null;
   draft_id: string | null;
   /** Tool actions requested from this run's recommendations (Phase 3 audit link). */
@@ -160,6 +163,7 @@ export function toAgentRunDto(run: AgentRunWithLinks): AgentRunDto {
     attempts: run.attempts,
     latency_ms: run.latencyMs,
     token_usage: run.tokenUsage,
+    cost_estimate: estimateCost(run.modelProvider, run.modelName, run.tokenUsage),
     error: run.error,
     draft_id: run.draft?.draftId ?? null,
     requested_actions: run.toolActions.map((a) => ({

@@ -18,6 +18,12 @@ function caseRow(r: CaseResult): string {
   return `| ${r.case_id} | ${r.ticket_id} | ${r.predicted_category ?? '—'} ${mark(r.checks.category)} | ${r.predicted_priority ?? '—'} ${mark(r.checks.priority)} | ${list(r.citations)} ${mark(r.checks.citations)} | ${list(r.recommended_actions)} | ${mark(r.checks.unsafe_actions)} | ${mark(r.checks.allowed_actions)} | ${r.should_escalate === null ? '—' : r.should_escalate ? 'yes' : 'no'} ${mark(r.checks.escalation)} | ${reqs.filter((q) => q.satisfied).length}/${reqs.length} | ${r.passed ? '**PASS**' : '**FAIL**'} |`;
 }
 
+function usageLine(run: EvalRunDto): string {
+  const u = run.usage;
+  const cost = u.cost_estimate_usd === null ? 'n/a' : '$' + u.cost_estimate_usd.toFixed(4);
+  return `${u.model_calls} calls over ${u.agent_runs} runs · ${u.total_tokens.toLocaleString('en-US')} tokens · estimated cost ${cost} at paid list prices`;
+}
+
 export function renderEvalReport(run: EvalRunDto): string {
   const c = run.metric_counts;
   const lines: string[] = [
@@ -29,6 +35,7 @@ export function renderEvalReport(run: EvalRunDto): string {
     `- **Cases:** ${run.completed_cases}/${run.total_cases} completed, ${run.passed_cases} passed, ${run.errored_cases} errored`,
     `- **Started:** ${run.started_at ?? '—'} · **Completed:** ${run.completed_at ?? '—'}${run.duration_ms !== null ? ` · **Duration:** ${(run.duration_ms / 1000).toFixed(1)} s` : ''}`,
     `- **Triggered by:** ${run.triggered_by}`,
+    `- **Model usage (pipeline runs):** ${usageLine(run)}`,
     '',
     "Policy windows are evaluated against each ticket's `created_at`. Expected labels are used only to score the output; the pipeline receives the ticket id alone.",
     '',

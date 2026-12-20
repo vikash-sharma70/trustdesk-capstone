@@ -18,6 +18,7 @@ import {
   isApprover,
 } from '../../lib/permissions';
 import { keys } from '../../lib/queryKeys';
+import { FeedbackWidget } from '../feedback/FeedbackWidget';
 import { RequestActionModal } from './RequestActionModal';
 
 export function DraftPanel({ ticket }: { ticket: TicketDetail }) {
@@ -65,6 +66,7 @@ export function DraftPanel({ ticket }: { ticket: TicketDetail }) {
       {draftId && draftQuery.isPending && <Spinner />}
       <ErrorBanner error={draftQuery.error} />
       {draft && <DraftView draft={draft} ticket={ticket} />}
+      {draft && <FeedbackWidget runId={draft.run_id} label="Rate this draft" />}
     </Card>
   );
 }

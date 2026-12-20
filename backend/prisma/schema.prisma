@@ -152,6 +152,7 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
   approvals    Approval[]
+  feedback     Feedback[]
 
   @@map("users")
 }
@@ -458,10 +459,30 @@ model AgentRun {
   triageResult     TriageResult?
   draft            DraftReply?
   toolActions      ToolActionRequest[]
+  feedback         Feedback[]
 
   @@index([ticketId, createdAt])
   @@index([evalRunId])
   @@map("agent_runs")
+}
+
+/// Human rating of an AI run's quality (triage or draft). One rating per user per run;
+/// rating again replaces it. Rating 1-5 is enforced by a check constraint.
+model Feedback {
+  feedbackId String       @id @map("feedback_id")
+  runId      String       @map("run_id")
+  runType    AgentRunType @map("run_type")
+  userId     String       @map("user_id") @db.Uuid
+  rating     Int
+  comment    String?
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  run        AgentRun     @relation(fields: [runId], references: [runId], onDelete: Cascade)
+  user       User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([runId, userId])
+  @@index([runType, createdAt])
+  @@map("feedback")
 }
 
 // ---------------------------------------------------------------------------

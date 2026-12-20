@@ -14,6 +14,7 @@ import {
 } from '../components/ui';
 import { formatDateTime, formatDuration, humanize } from '../lib/format';
 import { keys } from '../lib/queryKeys';
+import { FeedbackWidget } from '../features/feedback/FeedbackWidget';
 
 interface ToolCall {
   tool_name: string;
@@ -78,6 +79,12 @@ export function RunPage() {
                     ? `${run.token_usage.total_tokens ?? '?'} total (${run.token_usage.prompt_tokens ?? '?'} prompt / ${run.token_usage.completion_tokens ?? '?'} completion)`
                     : 'n/a (mock provider)',
                 ],
+                [
+                  'Estimated cost',
+                  run.cost_estimate
+                    ? `$${run.cost_estimate.usd.toFixed(6)} (paid list price $${run.cost_estimate.input_per_mtok}/$${run.cost_estimate.output_per_mtok} per 1M in/out tokens, ${run.cost_estimate.pricing_as_of})`
+                    : 'n/a',
+                ],
                 ['Started', formatDateTime(run.created_at)],
                 ['Completed', formatDateTime(run.completed_at)],
                 ...(run.eval_run_id
@@ -92,6 +99,13 @@ export function RunPage() {
                   : []),
               ]}
             />
+            {(run.run_type === 'triage' || run.run_type === 'draft_reply') &&
+              run.status !== 'running' && (
+                <FeedbackWidget
+                  runId={run.run_id}
+                  label={run.run_type === 'triage' ? 'Rate this triage' : 'Rate this draft'}
+                />
+              )}
           </Card>
 
           <Card title="Retrieved documents">

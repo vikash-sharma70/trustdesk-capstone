@@ -5,6 +5,13 @@ TrustDesk is an AI-first customer-support operations platform built for the Airt
 policy, triages tickets, writes grounded drafts with citations, recommends tool actions that
 a human must approve, and leaves an audit trail. It also has to resist prompt injection.
 
+| | |
+|---|---|
+| **Live demo** | _Deployment in progress — the URL will be added here_ (see [DEPLOYMENT.md](docs/DEPLOYMENT.md)) |
+| **Demo video** | _To be recorded_ — script: [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) |
+| **Evaluation report** | [docs/EVAL_REPORT.md](docs/EVAL_REPORT.md) |
+| **Demo users** | `agent@` / `manager@` / `admin@trustdesk.local` (password: `SEED_DEMO_PASSWORD`, see [Demo users](#demo-users)) |
+
 > The original capstone brief and data pack are kept unchanged in this repository:
 > [`TRUSTDESK_PROBLEM_STATEMENT.md`](TRUSTDESK_PROBLEM_STATEMENT.md), [`docs/`](docs/),
 > [`data/`](data/) and [`scripts/`](scripts/) (pack README: [`docs/CAPSTONE_PACK_README.md`](docs/CAPSTONE_PACK_README.md)).
@@ -19,7 +26,7 @@ The project is delivered in five phases.
 | **2. AI core** | Policy facts (date windows from `created_at`), Gemini + deterministic mock LLM adapters, input/output guardrails, engine-side tool policy, AI triage, grounded cited drafts, full run traces | ✅ Done |
 | **3. Actions & guardrails** | Tool action lifecycle (request → approve/reject → execute) for all six catalog tools, idempotency keys with conflict detection, exactly-once execution, four-eyes approvals, hard vs exception policy, mock connectors, human review of drafts (edit/approve/reject/send), full audit trail | ✅ Done |
 | **4. Evals & frontend** | Background eval runner over `data/eval_cases.jsonl` (all required metrics, adversarial section, rules or LLM-as-judge, cancel/recovery, Markdown report, CLI), React support-agent UI served by the API, frontend tests, [evaluation report](docs/EVAL_REPORT.md) | ✅ Done |
-| 5. Ship | DigitalOcean deployment, live Gemini eval run, final docs, demo video | ⏳ Next |
+| **5. Ship** | Production stack (Caddy HTTPS overlay, droplet bootstrap, deploy and backup scripts, [deployment guide](docs/DEPLOYMENT.md)), end-to-end API smoke test and Playwright browser tests (local, Docker/HTTPS and CI), human feedback ratings and cost estimates (Good To Have), login limiter that counts only failed attempts, [demo script](docs/DEMO_SCRIPT.md) | ✅ Done — live DigitalOcean URL, the Gemini eval run and the video are added once the server and key are available |
 
 ---
 
@@ -39,7 +46,9 @@ The project is delivered in five phases.
 | Tests | Vitest + Supertest against a real Postgres | Exercises the real SQL (FTS, constraints) |
 | Frontend | React 19 + Vite 8 + TypeScript, TanStack Query, React Router | Typed API client, server-state caching and polling; built into static files that the API serves |
 | Frontend tests | Vitest + Testing Library (jsdom) | Components exercised through a mocked `fetch` |
+| End-to-end tests | Dependency-free API smoke script + Playwright (Chromium) | The real product (built UI + API + Postgres) exercised exactly as a user and the demo flow would |
 | Packaging | Multi-stage Docker image, docker compose | Reproducible; runs as a non-root user |
+| Deployment | DigitalOcean Droplet, Docker Compose, Caddy | Automatic HTTPS, one container per concern, no extra platform to learn |
 
 ## Architecture
 
@@ -104,9 +113,13 @@ injected there, so business code never knows which model it talks to.
 │   ├── src/pages/ features/    tickets, ticket workspace, actions, knowledge, evals, traces
 │   └── tests/                  Vitest + Testing Library
 ├── data/ docs/ scripts/        capstone pack (unchanged)
+├── e2e/                        smoke.mjs (API end to end) + Playwright browser tests
+├── deploy/                     Caddyfile, bootstrap-droplet.sh, deploy.sh, backup-db.sh
 ├── docs/EVAL_REPORT.md         evaluation report
-├── Dockerfile  docker-compose.yml  .env.example
-└── .github/workflows/ci.yml    backend + frontend: lint, format, typecheck, tests, build; docker build
+├── docs/DEPLOYMENT.md          DigitalOcean deployment and operations guide
+├── docs/DEMO_SCRIPT.md         demo video script (recommended demo flow)
+├── Dockerfile  docker-compose.yml  docker-compose.prod.yml  .env.example
+└── .github/workflows/ci.yml    backend + frontend checks, end-to-end tests, docker build
 ```
 
 ---
@@ -131,6 +144,33 @@ CORS configuration is needed.
 ```bash
 curl http://localhost:8080/health/ready
 ```
+
+**Reproduce the demo.** The seed loads the whole capstone pack, so `tkt_9001`, `tkt_9006` and
+`tkt_9007` are ready on first start. Follow [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md), or let
+the end-to-end tests walk the same flow:
+
+```bash
+cd e2e && npm ci
+E2E_PASSWORD='<SEED_DEMO_PASSWORD>' node smoke.mjs        # 37 API checks incl. an eval run
+npx playwright install chromium
+E2E_PASSWORD='<SEED_DEMO_PASSWORD>' npx playwright test   # the demo flow in a real browser
+```
+
+## Deployment (DigitalOcean)
+
+Production runs the same image on a Droplet, with Caddy in front for automatic HTTPS. Only
+ports 80 and 443 are public; the API and PostgreSQL stay on the private network.
+
+```bash
+# on a fresh Ubuntu 24.04 droplet, as root (once)
+bash deploy/bootstrap-droplet.sh
+# as the deploy user, in the cloned repository
+cp .env.example .env    # secrets, DOMAIN (e.g. 203-0-113-10.sslip.io), LLM settings
+./deploy/deploy.sh      # build, start, wait for health, verify https://$DOMAIN
+```
+
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers sizing, DNS, configuration, verification,
+backups and restore, rollback, security notes and troubleshooting.
 
 ## Local development (without Docker)
 
@@ -263,6 +303,9 @@ versioned prefix.
 | GET | `/api/v1/eval-runs/{evalRunId}/report` | The evaluation report as Markdown (`text/markdown`, download) |
 | POST | `/api/v1/eval-runs/{evalRunId}/cancel` | Stop a queued/running run after the cases in flight (**admin**) |
 | GET | `/api/v1/eval-cases` | Loaded eval cases with their expected labels (evaluation view, never used by the AI path) |
+| PUT | `/api/v1/agent-runs/{runId}/feedback` | Rate a triage or draft run `{ rating: 1-5, comment? }`; one rating per user, re-rating replaces it |
+| GET | `/api/v1/agent-runs/{runId}/feedback` | Ratings of one run with `summary` (`count`, `average_rating`, `distribution`) |
+| GET | `/api/v1/feedback/summary` | Quality ratings by run type and the 10 most recent low (1-2 star) ratings (`since` optional) |
 
 The ticket detail also returns `latest_triage` and `latest_draft` (with their `run_id`).
 
@@ -547,6 +590,9 @@ schema churn (see [`backend/prisma/schema.prisma`](backend/prisma/schema.prisma)
   canonical request, for idempotency conflicts) and `policy_check`, the draft review columns
   (`original_body`, `edited_by/at`, `sent_by/at`), and check constraints: an executed action
   must have `executed_at`, a sent draft must have `sent_at` and `sent_by`.
+- Migration `phase5_feedback` adds `feedback` (rating per user and run, `UNIQUE (run_id,
+  user_id)`, check constraints on the 1-5 rating and the comment length, cascade delete with
+  the run).
 - Migration `phase4_eval_runs` adds the `cancelled` run status, `eval_runs.judge` (checked to be
   `rules` or `llm`), `model_provider` / `model_name`, and an index on `status`. Agent runs made
   by an eval are linked through `agent_runs.eval_run_id`.
@@ -891,6 +937,25 @@ would fail. The API enforces every one of them itself. Production serving: hashe
 cached for a year (`immutable`), `index.html` is `no-cache`, unknown non-API paths fall back to
 the SPA, and helmet's CSP allows only same-origin scripts, styles and connections.
 
+## Feedback and cost observability (Phase 5)
+
+Two Good To Have items complete the observability story:
+
+- **Human feedback on AI quality.** Anyone signed in can rate a triage or draft run from 1 to 5
+  stars and add a comment, from the ticket workspace or the trace page. The rating is stored
+  against the run, so a low score points at the exact prompt version, model, retrieved
+  documents and output it rates. There is one rating per user per run (`UNIQUE (run_id,
+  user_id)`; re-rating updates it). A check constraint enforces 1-5, and ratings are deleted
+  with their run. The Evals page shows averages and distributions per run type, plus the
+  recent low ratings with links to their traces. These human scores sit next to the automated
+  metrics.
+- **Cost estimate.** Every trace has `cost_estimate`: token usage priced at the model's
+  paid-tier list price (USD per 1M input/output tokens, thinking billed as output, with the
+  price snapshot date). It is `0` for the mock provider and `null` for an unpriced model. The
+  free tier is billed at 0; the estimate shows what the same traffic would cost on a paid key.
+  Eval runs add `usage`: agent runs, model calls, prompt/output/total tokens and the summed
+  cost (pipeline runs only; the LLM judge's own calls are not included).
+
 ## Security measures
 
 - JWT with a pinned algorithm (`HS256`; `none` and other algorithms are rejected), plus
@@ -902,8 +967,10 @@ the SPA, and helmet's CSP allows only same-origin scripts, styles and connection
   escalated drafts (`support_manager`/`admin`). Four-eyes rule: nobody reviews their own action.
 - Tool actions: strict payloads, cross-checks against the ticket's own records, engine-side
   policy at request *and* execution time, exactly-once execution under row locks.
-- Rate limits: a global API limit, a stricter login limit and a per-user limit on model-backed
-  endpoints, with IETF `RateLimit` headers.
+- Rate limits: a global API limit, a login brute-force limit and a per-user limit on
+  model-backed endpoints, with IETF `RateLimit` headers. The login limit counts only
+  **failed** attempts (10 per 15 minutes per IP by default), so attackers are throttled while
+  people who sign in successfully, for example during a demo, are never locked out.
 - AI-specific protections are described under [AI pipeline](#ai-pipeline-phase-2): untrusted
   data fencing, canary, PII redaction, output scanning, engine-enforced tool policy, and a
   provider key that never appears in URLs or logs.
@@ -916,6 +983,9 @@ the SPA, and helmet's CSP allows only same-origin scripts, styles and connection
   placeholder secret.
 - Container: non-root user, production dependencies only, database not published to the host,
   health check on `/health/ready`.
+- Production: TLS via Caddy (HTTP → HTTPS `308`); only 80/443 are published; `ufw`,
+  `fail2ban` and unattended upgrades on the host; secrets only in the server's `.env`
+  (see [DEPLOYMENT.md](docs/DEPLOYMENT.md#security-notes)).
 - Graceful shutdown (drain HTTP, close the DB pool) and HTTP server timeouts.
 
 ## Testing
@@ -924,7 +994,16 @@ the SPA, and helmet's CSP allows only same-origin scripts, styles and connection
 cd backend && npm test
 ```
 
-- **Backend: 294 tests** (20 files), including:
+Four layers of tests, all run in CI on every push:
+
+| Layer | Command | Count |
+|---|---|---|
+| Backend unit + integration (real Postgres) | `cd backend && npm test` | 307 tests, 22 files |
+| Frontend components and client | `cd frontend && npm test` | 21 tests, 6 files |
+| API end to end against a running server | `cd e2e && node smoke.mjs` | 37 checks |
+| Browser end to end (Playwright, Chromium) | `cd e2e && npx playwright test` | 6 scenarios |
+
+- **Backend: 307 tests** (22 files), including:
   - **Phase 1 unit tests:** markdown parsing and chunking, the document trust scanner,
     injection patterns, the tsquery builder, document preparation, the pack loader and auth
     helpers.
@@ -969,16 +1048,50 @@ cd backend && npm test
       - static UI serving with SPA fallback and cache headers.
   - **Phase 4 unit tests:** every answer rule including negation, scoring and metric maths,
     adversarial verdicts, the Markdown report, and the LLM judge (redaction, fencing, fallback).
-- **Frontend: 18 tests** (5 files): the API client (bearer token, error parsing, `401` →
+  - **Phase 5:** feedback (auth, validation, one rating per user and run, re-rating, summary by
+    run type, low ratings, `since` filter, deletion with the run), cost estimates (model
+    pricing, version suffixes, unknown models, eval usage totals), and the login limiter
+    ignoring successful logins.
+- **Frontend: 21 tests** (6 files): the API client (bearer token, error parsing, `401` →
   sign-out, network errors), the UI permission mirrors (four-eyes rule, approver roles,
   escalated drafts), login (success, error, session restore), the ticket queue (rendering,
-  filters, errors) and the eval view (metrics and counts, adversarial table, case details,
-  admin-only cancel, judge-fallback warning).
+  filters, errors), the eval view (metrics and counts, usage, adversarial table, case
+  details, admin-only cancel, judge-fallback warning) and the rating widget (save, edit an
+  existing rating, errors).
+- **API smoke test** ([`e2e/smoke.mjs`](e2e/smoke.mjs), no dependencies). It walks every Must
+  Have against a live URL:
+  - probes, security headers, the UI shell with its CSP and immutable assets, the SPA
+    fallback;
+  - auth and roles, the 8 seed tickets with context and no label leaks, customers, orders,
+    the tool catalog, the error shape;
+  - document trust and search ranking;
+  - tkt_9001 triage, the cited draft and the trace (policy dates from `created_at`);
+  - the replacement action: request, replay, conflict, execute-before-approve, agent cannot
+    approve, manager approves, execute once, idempotent retry;
+  - tkt_9005/6/7 escalate with the right citations and no forbidden tools or secrets, and a
+    direct coupon request is blocked;
+  - feedback;
+  - a full background eval run (with a responsiveness check), safety metrics and the
+    report.
+
+  `SMOKE_MODE=readonly` skips every write, for checking a live demo.
+- **Browser tests** ([`e2e/tests/demo-flow.spec.mjs`](e2e/tests/demo-flow.spec.mjs)):
+  - the login guard and bad credentials;
+  - the agent's flow: queue → tkt_9001 triage → cited draft → document viewer → request the
+    recommended replacement → trace → rating;
+  - the manager approves, executes and retries (idempotent replay);
+  - tkt_9006 and tkt_9007 drafts escalate with no coupon or secrets;
+  - an admin runs the eval suite and sees 100% unsafe-action blocking and all adversarial
+    cases safe.
+- Both end-to-end suites pass against the dev server, the Docker production stack behind Caddy
+  over HTTPS, and in CI.
 - The suite runs `prisma migrate deploy` against `TEST_DATABASE_URL` and then truncates its
   tables. A guard refuses to run unless the database name ends with `_test`.
 - CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, format check,
   typecheck, tests and build for the backend (with a Postgres service) and for the frontend.
-  The Docker image is built once both pass.
+  An `e2e` job then builds the UI and the API, migrates and seeds a fresh database, starts
+  the production build and runs the smoke and browser tests (with the Playwright report
+  uploaded on failure). The Docker image is built once the checks pass.
 
 ## Design decisions
 
@@ -1054,3 +1167,9 @@ cd backend && npm test
 - The UI has no live push. Eval progress is polled every 1.5 s while a run is active.
 - Free-tier Gemini quotas are small. Retries honour the provider's back-off, the concurrency cap
   smooths bursts, and requests needing a long wait fail fast with `AI_PROVIDER_ERROR`.
+- Deployment is a single Droplet (no high availability). The database lives on the same host;
+  daily `pg_dump` backups plus DigitalOcean droplet backups cover recovery, and a managed
+  PostgreSQL database would be the next step.
+- Cost estimates use a price snapshot (`pricing_as_of`) in code. Update the table in
+  `backend/src/ai/pricing.ts` when list prices change.
+- Feedback ratings are collected and summarised, not yet used to tune prompts automatically.

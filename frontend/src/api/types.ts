@@ -205,6 +205,7 @@ export interface AgentRun {
   attempts: number;
   latency_ms: number | null;
   token_usage: Record<string, number | null> | null;
+  cost_estimate: CostEstimate | null;
   error: string | null;
   draft_id: string | null;
   requested_actions: Array<{ action_id: string; tool_name: string; status: ToolActionStatus }>;
@@ -377,6 +378,7 @@ export interface EvalRunSummary extends Record<MetricKey, number | null> {
 }
 
 export interface EvalRun extends EvalRunSummary {
+  usage: EvalUsage;
   metric_counts: Record<
     | 'category'
     | 'priority'
@@ -403,4 +405,49 @@ export interface EvalCase {
 
 export interface ApiErrorBody {
   error: { code: string; message: string; details?: unknown; request_id?: string };
+}
+
+export interface CostEstimate {
+  usd: number;
+  input_per_mtok: number;
+  output_per_mtok: number;
+  pricing_as_of: string;
+}
+
+export interface EvalUsage {
+  agent_runs: number;
+  model_calls: number;
+  prompt_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_estimate_usd: number | null;
+}
+
+export interface Feedback {
+  feedback_id: string;
+  run_id: string;
+  run_type: 'triage' | 'draft_reply';
+  rating: number;
+  comment: string | null;
+  user: { id: string; name: string; role: UserRole };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RatingSummary {
+  count: number;
+  average_rating: number | null;
+  distribution: Record<'1' | '2' | '3' | '4' | '5', number>;
+}
+
+export interface RunFeedback {
+  run_id: string;
+  summary: RatingSummary;
+  data: Feedback[];
+}
+
+export interface FeedbackSummary {
+  overall: RatingSummary;
+  by_run_type: Record<'triage' | 'draft_reply', RatingSummary>;
+  recent_low_ratings: Feedback[];
 }

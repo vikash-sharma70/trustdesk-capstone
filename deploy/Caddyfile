@@ -1,0 +1,18 @@
+# TrustDesk reverse proxy. Caddy obtains and renews a Let's Encrypt certificate for $DOMAIN
+# automatically (ports 80 and 443 must be reachable) and redirects HTTP to HTTPS.
+# Security headers (HSTS, CSP, ...) are set by the API itself.
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	reverse_proxy api:8080 {
+		# Take the API out of rotation while it is not ready (e.g. during a restart).
+		health_uri /health/ready
+		health_interval 15s
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

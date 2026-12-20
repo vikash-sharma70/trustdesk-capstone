@@ -12,6 +12,7 @@ import { createRateLimiter, userKey, type RateLimitOptions } from './middleware/
 import { resolveRequestId } from './middleware/requestId.js';
 import { createActionsRouter } from './modules/actions/actions.routes.js';
 import { createAgentRouter } from './modules/agent/agent.routes.js';
+import { createFeedbackRouter } from './modules/feedback/feedback.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createEvalsRouter } from './modules/evals/evals.routes.js';
 import { createCustomersRouter } from './modules/customers/customers.routes.js';
@@ -97,13 +98,15 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
   );
 
   const requireAuth = authenticate(container.auth);
-  const loginLimiter = createRateLimiter(
-    options.loginRateLimit ?? {
+  // Only failed logins count, so brute force is limited without locking out real users.
+  const loginLimiter = createRateLimiter({
+    ...(options.loginRateLimit ?? {
       windowMs: env.LOGIN_RATE_LIMIT_WINDOW_MS,
       max: env.LOGIN_RATE_LIMIT_MAX,
-      message: 'Too many login attempts, please retry later',
-    },
-  );
+      message: 'Too many failed login attempts, please retry later',
+    }),
+    skipSuccessfulRequests: true,
+  });
 
   api.use('/health', health);
   api.use('/auth', createAuthRouter(container.auth, { loginLimiter, authenticate: requireAuth }));
@@ -125,6 +128,7 @@ export function createApp(container: Container, options: AppOptions = {}): Expre
     }),
   );
   api.use(createEvalsRouter(container.evals, { requireAdmin: requireRole('admin') }));
+  api.use(createFeedbackRouter(container.feedback));
   api.use(
     createAgentRouter({
       triage: container.triage,

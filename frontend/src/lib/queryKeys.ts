@@ -11,4 +11,6 @@ export const keys = {
   evalRuns: ['eval-runs'] as const,
   evalRun: (id: string) => ['eval-run', id] as const,
   evalCases: ['eval-cases'] as const,
+  runFeedback: (runId: string) => ['run-feedback', runId] as const,
+  feedbackSummary: ['feedback-summary'] as const,
 };

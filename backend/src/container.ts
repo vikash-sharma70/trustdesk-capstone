@@ -10,6 +10,7 @@ import { ActionsRepository } from './modules/actions/actions.repository.js';
 import { ActionsService } from './modules/actions/actions.service.js';
 import { defaultExecutors, type ToolExecutor } from './modules/actions/executors.js';
 import { AgentQueries } from './modules/agent/agent.queries.js';
+import { FeedbackService } from './modules/feedback/feedback.service.js';
 import { AgentRunsRepository } from './modules/agent/agentRuns.repository.js';
 import { DraftService } from './modules/agent/draft.service.js';
 import { DraftWorkflowService } from './modules/agent/draftWorkflow.service.js';
@@ -47,6 +48,7 @@ export interface Container {
   triage: TriageService;
   drafts: DraftService;
   agentQueries: AgentQueries;
+  feedback: FeedbackService;
   draftWorkflow: DraftWorkflowService;
   actions: ActionsService;
   evals: EvalService;
@@ -133,6 +135,7 @@ export function createContainer(overrides: ContainerOverrides = {}): Container {
     drafts,
     agentQueries,
     draftWorkflow: new DraftWorkflowService(db, agentQueries, logger),
+    feedback: new FeedbackService(db),
     actions: new ActionsService({
       db,
       repository: new ActionsRepository(db),

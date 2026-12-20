@@ -69,6 +69,16 @@ describe('POST /auth/login', () => {
     expect(res.status).toBe(429);
     expect(res.body.error.code).toBe('RATE_LIMITED');
   });
+
+  it('does not count successful logins against the limit', async () => {
+    const limited = createTestContext({ loginRateLimit: { windowMs: 60_000, max: 2 } });
+    for (let i = 0; i < 5; i += 1) {
+      const res = await request(limited.app)
+        .post(`${API}/auth/login`)
+        .send({ email: USERS.agent, password: TEST_DEMO_PASSWORD });
+      expect(res.status).toBe(200);
+    }
+  });
 });
 
 describe('protected routes', () => {

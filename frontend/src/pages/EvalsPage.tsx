@@ -16,6 +16,7 @@ import {
   StatusBadge,
 } from '../components/ui';
 import { EvalRunView } from '../features/evals/EvalRunView';
+import { FeedbackSummaryCard } from '../features/feedback/FeedbackSummaryCard';
 import { formatDateTime, formatPercent } from '../lib/format';
 import { isAdmin } from '../lib/permissions';
 import { keys } from '../lib/queryKeys';
@@ -147,6 +148,8 @@ export function EvalsPage() {
             ))}
           </ul>
         </Card>
+
+        <FeedbackSummaryCard />
       </div>
 
       <div>

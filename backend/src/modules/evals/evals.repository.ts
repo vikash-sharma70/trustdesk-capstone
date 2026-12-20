@@ -128,6 +128,14 @@ export class EvalsRepository {
     });
   }
 
+  /** Model usage of the agent runs an eval made (for token and cost totals). */
+  runUsage(evalRunId: string) {
+    return this.db.agentRun.findMany({
+      where: { evalRunId },
+      select: { modelProvider: true, modelName: true, tokenUsage: true, attempts: true },
+    });
+  }
+
   executedActionsFor(runIds: string[]): Promise<Array<{ toolName: string }>> {
     return this.db.toolActionRequest.findMany({
       where: { sourceRunId: { in: runIds }, status: 'executed' },

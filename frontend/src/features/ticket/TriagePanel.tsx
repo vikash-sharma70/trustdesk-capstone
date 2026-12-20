@@ -6,6 +6,7 @@ import { useToast } from '../../components/toast';
 import { Badge, Button, Card, ErrorBanner, KeyValue, StatusBadge } from '../../components/ui';
 import { formatDateTime, humanize } from '../../lib/format';
 import { keys } from '../../lib/queryKeys';
+import { FeedbackWidget } from '../feedback/FeedbackWidget';
 
 export function TriagePanel({ ticket }: { ticket: TicketDetail }) {
   const queryClient = useQueryClient();
@@ -61,6 +62,7 @@ export function TriagePanel({ ticket }: { ticket: TicketDetail }) {
               ['When', formatDateTime(result.created_at)],
             ]}
           />
+          <FeedbackWidget runId={result.run_id} label="Rate this triage" />
         </>
       )}
     </Card>

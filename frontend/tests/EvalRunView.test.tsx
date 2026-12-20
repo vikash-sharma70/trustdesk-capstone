@@ -86,6 +86,14 @@ const run = (overrides: Partial<EvalRun> = {}): EvalRun => ({
   escalation_accuracy: 1,
   answer_requirement_coverage: 1,
   approval_gate_compliance: null,
+  usage: {
+    agent_runs: 2,
+    model_calls: 2,
+    prompt_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    cost_estimate_usd: 0,
+  },
   metric_counts: {
     category: ratio(1, 1),
     priority: ratio(0, 1),
@@ -135,6 +143,7 @@ describe('EvalRunView', () => {
       within(metric('Answer requirement coverage')).getByText('1/1 requirements'),
     ).toBeInTheDocument();
     expect(within(metric('Pass rate (all checks)')).getByText('0/1 cases')).toBeInTheDocument();
+    expect(screen.getByText('2 calls · 0 tokens · est. $0.0000')).toBeInTheDocument();
   });
 
   it('shows the adversarial section and expands case details', async () => {

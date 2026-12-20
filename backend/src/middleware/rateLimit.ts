@@ -8,16 +8,28 @@ export interface RateLimitOptions {
   message?: string;
   /** Bucket key; defaults to the client IP (IPv6 addresses grouped by /56). */
   keyGenerator?: (req: Request) => string;
+  /**
+   * Count only failed requests (status >= 400). Used for login: brute-force attempts are
+   * limited while users who sign in successfully are never locked out.
+   */
+  skipSuccessfulRequests?: boolean;
 }
 
 /**
  * Fixed-window limiter with IETF `RateLimit` headers. Uses the in-memory store, which is
  * correct for a single instance; swap in a shared store (e.g. Redis) when scaling out.
  */
-export function createRateLimiter({ windowMs, max, message, keyGenerator }: RateLimitOptions) {
+export function createRateLimiter({
+  windowMs,
+  max,
+  message,
+  keyGenerator,
+  skipSuccessfulRequests = false,
+}: RateLimitOptions) {
   return rateLimit({
     windowMs,
     limit: max,
+    skipSuccessfulRequests,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     ...(keyGenerator && { keyGenerator }),

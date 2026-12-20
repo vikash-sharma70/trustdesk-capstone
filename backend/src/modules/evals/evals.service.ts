@@ -16,6 +16,7 @@ import {
   type EvalRunDto,
   type EvalRunSummaryDto,
   type StoredMetrics,
+  summarizeUsage,
 } from './evals.mapper.js';
 import type { EvalsRepository } from './evals.repository.js';
 import type { CreateEvalRunInput, ListEvalRunsQuery } from './evals.schemas.js';
@@ -88,7 +89,7 @@ export class EvalService {
   async get(evalRunId: string): Promise<EvalRunDto> {
     const run = await this.deps.repository.find(evalRunId);
     if (!run) throw new NotFoundError('Eval run', evalRunId);
-    return toEvalRunDto(run);
+    return toEvalRunDto(run, summarizeUsage(await this.deps.repository.runUsage(evalRunId)));
   }
 
   async list(query: ListEvalRunsQuery): Promise<Paginated<EvalRunSummaryDto>> {

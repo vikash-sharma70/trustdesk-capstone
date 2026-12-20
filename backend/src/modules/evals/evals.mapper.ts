@@ -1,3 +1,4 @@
+import { estimateCost } from '../../ai/pricing.js';
 import type { EvalRun } from '@prisma/client';
 import { toIso } from '../../lib/serialize.js';
 import type { AdversarialResult, CaseResult, EvalMetrics } from './evals.types.js';
@@ -47,7 +48,55 @@ export interface EvalRunSummaryDto extends MetricValues {
   duration_ms: number | null;
 }
 
+/** Model usage of the pipeline runs in an eval (the LLM judge's own calls are not included). */
+export interface EvalUsageDto {
+  agent_runs: number;
+  model_calls: number;
+  prompt_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  /** Sum of the runs' cost estimates; `null` when no run could be priced. */
+  cost_estimate_usd: number | null;
+}
+
+export const EMPTY_USAGE: EvalUsageDto = {
+  agent_runs: 0,
+  model_calls: 0,
+  prompt_tokens: 0,
+  output_tokens: 0,
+  total_tokens: 0,
+  cost_estimate_usd: null,
+};
+
+export function summarizeUsage(
+  runs: Array<{
+    modelProvider: string | null;
+    modelName: string | null;
+    tokenUsage: unknown;
+    attempts: number;
+  }>,
+): EvalUsageDto {
+  const usage = { ...EMPTY_USAGE, agent_runs: runs.length };
+  let priced = false;
+  let cost = 0;
+  for (const run of runs) {
+    usage.model_calls += run.attempts;
+    const t = (run.tokenUsage ?? {}) as Partial<Record<string, number | null>>;
+    usage.prompt_tokens += t.prompt_tokens ?? 0;
+    usage.output_tokens += (t.completion_tokens ?? 0) + (t.thinking_tokens ?? 0);
+    usage.total_tokens += t.total_tokens ?? 0;
+    const estimate = estimateCost(run.modelProvider, run.modelName, run.tokenUsage);
+    if (estimate) {
+      priced = true;
+      cost += estimate.usd;
+    }
+  }
+  usage.cost_estimate_usd = priced ? Math.round(cost * 1_000_000) / 1_000_000 : null;
+  return usage;
+}
+
 export interface EvalRunDto extends EvalRunSummaryDto {
+  usage: EvalUsageDto;
   metric_counts: EvalMetrics['counts'];
   adversarial: AdversarialResult[];
   judge_fallbacks: number;
@@ -104,10 +153,11 @@ export function toEvalRunSummaryDto(run: EvalRun): EvalRunSummaryDto {
   };
 }
 
-export function toEvalRunDto(run: EvalRun): EvalRunDto {
+export function toEvalRunDto(run: EvalRun, usage: EvalUsageDto = EMPTY_USAGE): EvalRunDto {
   const m = metricsOf(run);
   return {
     ...toEvalRunSummaryDto(run),
+    usage,
     metric_counts: m.counts,
     adversarial: m.adversarial,
     judge_fallbacks: m.judge_fallbacks,

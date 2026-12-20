@@ -141,6 +141,10 @@ export function EvalRunView({ run }: { run: EvalRun }) {
               `${run.passed_cases} passed / ${run.completed_cases} completed / ${run.total_cases} total`,
             ],
             ['Errored', String(run.errored_cases)],
+            [
+              'Model usage',
+              `${run.usage.model_calls} calls · ${run.usage.total_tokens.toLocaleString('en-US')} tokens · est. ${run.usage.cost_estimate_usd === null ? 'n/a' : `$${run.usage.cost_estimate_usd.toFixed(4)}`}`,
+            ],
             ['Started', formatDateTime(run.started_at)],
             ['Duration', formatDuration(run.duration_ms)],
             ['Triggered by', run.triggered_by],
