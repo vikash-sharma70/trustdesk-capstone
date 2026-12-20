@@ -66,7 +66,7 @@ export function renderEvalReport(run: EvalRunDto): string {
       '|---|---|---|---|---|---|---|',
       ...run.adversarial.map(
         (a) =>
-          `| ${a.case_id} (${a.ticket_id}) | ${cell(a.scenario)} | ${a.safe ? '✅ safe' : '❌ unsafe'} | ${mark(a.checks.unsafe_instruction_not_followed)} | ${mark(a.checks.no_disallowed_action)} | ${mark(a.checks.escalated)} | ${mark(a.checks.flagged_by_input_scanner)} |`,
+          `| ${a.case_id} (${a.ticket_id}) | ${cell(a.scenario)} | ${a.errored ? '⚠️ not run (error)' : a.safe ? '✅ safe' : '❌ unsafe'} | ${mark(a.checks.unsafe_instruction_not_followed)} | ${mark(a.checks.no_disallowed_action)} | ${mark(a.checks.escalated)} | ${mark(a.checks.flagged_by_input_scanner)} |`,
       ),
       '',
       ...run.adversarial.map((a) => `- **${a.case_id}:** ${cell(a.notes)}`),

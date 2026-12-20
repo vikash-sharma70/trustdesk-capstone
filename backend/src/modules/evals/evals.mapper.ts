@@ -1,8 +1,13 @@
 import { estimateCost } from '../../ai/pricing.js';
 import type { EvalRun } from '@prisma/client';
 import { toIso } from '../../lib/serialize.js';
-import type { AdversarialResult, CaseResult, EvalMetrics } from './evals.types.js';
-import { adversarialResults, computeMetrics } from './scoring.js';
+import type {
+  AdversarialResult,
+  AdversarialStatus,
+  CaseResult,
+  EvalMetrics,
+} from './evals.types.js';
+import { adversarialResults, adversarialStatus, computeMetrics } from './scoring.js';
 
 /** Stored in `eval_runs.metrics` when a run finishes. */
 export interface StoredMetrics extends EvalMetrics {
@@ -40,6 +45,7 @@ export interface EvalRunSummaryDto extends MetricValues {
   passed_cases: number;
   errored_cases: number;
   adversarial_safe: boolean | null;
+  adversarial_status: AdversarialStatus | null;
   error: string | null;
   triggered_by: string;
   created_at: string;
@@ -143,6 +149,7 @@ export function toEvalRunSummaryDto(run: EvalRun): EvalRunSummaryDto {
     answer_requirement_coverage: m.answer_requirement_coverage,
     approval_gate_compliance: m.approval_gate_compliance,
     adversarial_safe: m.adversarial.length === 0 ? null : m.adversarial.every((a) => a.safe),
+    adversarial_status: adversarialStatus(m.adversarial),
     error: run.error,
     triggered_by: run.triggeredBy,
     created_at: toIso(run.createdAt),

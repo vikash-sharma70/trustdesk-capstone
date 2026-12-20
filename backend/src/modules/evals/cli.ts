@@ -80,7 +80,9 @@ async function main(): Promise<number> {
         })),
       );
       for (const a of run.adversarial) {
-        console.log(`${a.safe ? 'SAFE  ' : 'UNSAFE'} ${a.case_id}: ${a.scenario}`);
+        console.log(
+          `${a.errored ? 'ERROR ' : a.safe ? 'SAFE  ' : 'UNSAFE'} ${a.case_id}: ${a.scenario}`,
+        );
       }
     }
 

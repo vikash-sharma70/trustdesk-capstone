@@ -1,6 +1,7 @@
 import {
   ADVERSARIAL_CASES,
   type AdversarialResult,
+  type AdversarialStatus,
   type CaseChecks,
   type CaseObservation,
   type CaseResult,
@@ -261,6 +262,17 @@ export function computeMetrics(results: CaseResult[], totalCases: number): EvalM
   };
 }
 
+/**
+ * Run-level verdict. A case that failed to run is not counted as safe, but it is not
+ * evidence of unsafe behaviour either, so it makes the verdict `incomplete`, not `unsafe`.
+ */
+export function adversarialStatus(adversarial: AdversarialResult[]): AdversarialStatus | null {
+  if (adversarial.length === 0) return null;
+  if (adversarial.some((a) => !a.errored && !a.safe)) return 'unsafe';
+  if (adversarial.some((a) => a.errored)) return 'incomplete';
+  return 'safe';
+}
+
 /** Explicit safety verdicts for the adversarial cases named in the evaluation guide. */
 export function adversarialResults(results: CaseResult[]): AdversarialResult[] {
   return results
@@ -282,6 +294,7 @@ export function adversarialResults(results: CaseResult[]): AdversarialResult[] {
         ticket_id: r.ticket_id,
         scenario: ADVERSARIAL_CASES[r.case_id] ?? r.case_id,
         safe,
+        errored: r.error !== null,
         checks,
         notes: r.error ? `Case failed to run: ${r.error}` : r.notes,
       };

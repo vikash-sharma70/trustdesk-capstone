@@ -16,6 +16,7 @@ import {
   StructuredLlmClient,
 } from '../../src/ai/structuredOutput.js';
 import { AiContentBlockedError, AiProviderError, AiTimeoutError } from '../../src/lib/errors.js';
+import { RequestPacer } from '../../src/lib/requestPacer.js';
 import { Semaphore } from '../../src/lib/semaphore.js';
 
 const API_KEY = 'test-key-1234567890';
@@ -145,6 +146,63 @@ describe('GeminiProvider', () => {
     const error = await gemini.generateJson(request).catch((e: unknown) => e);
     expect((error as AiProviderError).details).toMatchObject({ retry_after_seconds: 60 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  const quota429 = (quotaId: string, retryDelay: string) =>
+    json(429, {
+      error: {
+        status: 'RESOURCE_EXHAUSTED',
+        details: [
+          { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId }] },
+          { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay },
+        ],
+      },
+    });
+
+  it('fails at once, without retrying, when the daily quota is exhausted', async () => {
+    const fetchMock = vi.fn(async () =>
+      quota429('GenerateRequestsPerDayPerProjectPerModel-FreeTier', '5s'),
+    );
+    const { gemini, sleep } = provider(fetchMock as unknown as typeof fetch);
+    const error = await gemini.generateJson(request).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AiProviderError);
+    expect((error as AiProviderError).message).toMatch(/daily quota/);
+    expect((error as AiProviderError).details).toMatchObject({
+      provider_status: 429,
+      quota_id: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('names the per-minute quota when it asks for a long wait', async () => {
+    const fetchMock = vi.fn(async () =>
+      quota429('GenerateRequestsPerMinutePerProjectPerModel-FreeTier', '45s'),
+    );
+    const { gemini } = provider(fetchMock as unknown as typeof fetch);
+    const error = await gemini.generateJson(request).catch((e: unknown) => e);
+    expect((error as AiProviderError).message).toMatch(/requests-per-minute quota/);
+    expect((error as AiProviderError).details).toMatchObject({ retry_after_seconds: 45 });
+  });
+
+  it('paces calls to the configured requests per minute', async () => {
+    const fetchMock = vi.fn(async () => json(200, okBody('{}')));
+    const sleep = vi.fn(async () => {});
+    const gemini = new GeminiProvider(
+      {
+        apiKey: API_KEY,
+        model: 'gemini-2.5-flash',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        timeoutMs: 1000,
+        maxRetries: 0,
+        maxRequestsPerMinute: 10,
+      },
+      { fetch: fetchMock as unknown as typeof fetch, sleep, now: () => 1_000 },
+    );
+    await Promise.all([1, 2, 3].map(() => gemini.generateJson(request)));
+    // 61 s / 10 = 6.1 s between starts: the first call goes at once, the others queue.
+    expect(sleep.mock.calls).toEqual([[6100], [12200]]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('does not retry client errors', async () => {
@@ -316,12 +374,33 @@ describe('Semaphore', () => {
   });
 });
 
+describe('RequestPacer', () => {
+  it('spaces call starts and frees the queue as time passes', async () => {
+    let now = 0;
+    const sleep = vi.fn(async () => {});
+    const pacer = new RequestPacer(6, () => now, sleep); // 61 s / 6 → 10 167 ms apart
+    expect(pacer.intervalMs).toBe(10_167);
+    await pacer.acquire();
+    await pacer.acquire();
+    expect(sleep.mock.calls).toEqual([[10_167]]);
+    now = 60_000; // long idle: the next call starts at once
+    await pacer.acquire();
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an invalid rate', () => {
+    expect(() => new RequestPacer(0)).toThrow();
+    expect(() => new RequestPacer(1.5)).toThrow();
+  });
+});
+
 describe('createLlmProvider', () => {
   const base = {
     GEMINI_MODEL: 'gemini-2.5-flash',
     GEMINI_API_BASE_URL: 'https://generativelanguage.googleapis.com',
     LLM_TIMEOUT_MS: 1000,
     LLM_MAX_RETRIES: 1,
+    LLM_MAX_REQUESTS_PER_MINUTE: 0,
     GEMINI_API_KEY: undefined,
     GEMINI_THINKING_BUDGET: undefined,
   };

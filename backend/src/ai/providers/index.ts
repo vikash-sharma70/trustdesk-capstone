@@ -14,6 +14,7 @@ export function createLlmProvider(
     | 'GEMINI_THINKING_BUDGET'
     | 'LLM_TIMEOUT_MS'
     | 'LLM_MAX_RETRIES'
+    | 'LLM_MAX_REQUESTS_PER_MINUTE'
   >,
 ): LlmProvider {
   if (env.LLM_PROVIDER === 'mock') return new MockLlmProvider();
@@ -24,6 +25,7 @@ export function createLlmProvider(
     baseUrl: env.GEMINI_API_BASE_URL,
     timeoutMs: env.LLM_TIMEOUT_MS,
     maxRetries: env.LLM_MAX_RETRIES,
+    maxRequestsPerMinute: env.LLM_MAX_REQUESTS_PER_MINUTE,
     ...(env.GEMINI_THINKING_BUDGET !== undefined && { thinkingBudget: env.GEMINI_THINKING_BUDGET }),
   });
 }

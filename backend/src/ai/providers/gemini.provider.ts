@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { AiContentBlockedError, AiProviderError, AiTimeoutError } from '../../lib/errors.js';
+import { RequestPacer } from '../../lib/requestPacer.js';
 import type { LlmProvider, LlmRequest, LlmResponse, LlmUsage } from '../llm.types.js';
 
 /**
@@ -10,6 +11,9 @@ import type { LlmProvider, LlmRequest, LlmResponse, LlmUsage } from '../llm.type
  *   retried (the caller's request budget is already spent).
  * - 429 / 5xx / network failures are retried with exponential backoff and jitter, honouring
  *   the provider's Retry-After hint up to a cap.
+ * - An optional requests-per-minute pacer spaces calls (and retries) to stay under a
+ *   provider quota such as the free tier, instead of bursting into 429s.
+ * - An exhausted daily quota fails at once: retrying cannot succeed before it resets.
  * - Safety blocks are raised as AiContentBlockedError so the pipeline can fall back to a
  *   safe human escalation instead of failing.
  */
@@ -22,12 +26,15 @@ export interface GeminiConfig {
   maxRetries: number;
   thinkingBudget?: number;
   maxOutputTokens?: number;
+  /** Requests per minute to pace calls to (0 or unset: no pacing). */
+  maxRequestsPerMinute?: number;
 }
 
 export interface GeminiDeps {
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  now?: () => number;
 }
 
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
@@ -66,7 +73,11 @@ interface GeminiErrorBody {
     code?: number;
     status?: string;
     message?: string;
-    details?: Array<{ '@type'?: string; retryDelay?: string }>;
+    details?: Array<{
+      '@type'?: string;
+      retryDelay?: string;
+      violations?: Array<{ quotaId?: string }>;
+    }>;
   };
 }
 
@@ -95,6 +106,12 @@ function retryAfterFrom(res: Response, body: GeminiErrorBody | null): number | n
   return parseDurationMs(retryInfo?.retryDelay);
 }
 
+/** The quota a 429 refers to (e.g. `GenerateRequestsPerDayPerProjectPerModel-FreeTier`). */
+function quotaIdFrom(body: GeminiErrorBody | null): string | null {
+  const failure = body?.error?.details?.find((d) => d['@type']?.endsWith('QuotaFailure'));
+  return failure?.violations?.find((v) => v.quotaId)?.quotaId ?? null;
+}
+
 /** Provider error messages can echo request content; keep them short. */
 function safeMessage(body: GeminiErrorBody | null, fallback: string): string {
   const message = body?.error?.message ?? fallback;
@@ -117,6 +134,7 @@ export class GeminiProvider implements LlmProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
+  private readonly pacer: RequestPacer | null;
 
   constructor(
     private readonly config: GeminiConfig,
@@ -127,6 +145,9 @@ export class GeminiProvider implements LlmProvider {
     this.fetchImpl = deps.fetch ?? fetch;
     this.sleep = deps.sleep ?? ((ms) => delay(ms));
     this.random = deps.random ?? Math.random;
+    this.pacer = config.maxRequestsPerMinute
+      ? new RequestPacer(config.maxRequestsPerMinute, deps.now ?? Date.now, this.sleep)
+      : null;
   }
 
   async generateJson(request: LlmRequest): Promise<LlmResponse> {
@@ -136,6 +157,7 @@ export class GeminiProvider implements LlmProvider {
 
     for (let attempt = 0; ; attempt += 1) {
       try {
+        await this.pacer?.acquire();
         const body = await this.attempt(url, payload);
         return this.toResponse(body, Math.round(performance.now() - started));
       } catch (error) {
@@ -147,8 +169,11 @@ export class GeminiProvider implements LlmProvider {
           });
         }
         if (error.retryAfterMs !== null && error.retryAfterMs > MAX_RETRY_AFTER_MS) {
+          const perMinute = /PerMinute/i.test(String(error.details.quota_id ?? ''));
           throw new AiProviderError(
-            'The AI provider is rate limiting requests, please retry later',
+            perMinute
+              ? 'The AI provider is rate limiting requests (requests-per-minute quota), please retry later'
+              : 'The AI provider is rate limiting requests, please retry later',
             {
               ...error.details,
               retry_after_seconds: Math.ceil(error.retryAfterMs / 1000),
@@ -205,10 +230,18 @@ export class GeminiProvider implements LlmProvider {
     }
 
     const errorBody = (await res.json().catch(() => null)) as GeminiErrorBody | null;
+    const quotaId = quotaIdFrom(errorBody);
     const details = {
       provider_status: res.status,
       provider_code: errorBody?.error?.status ?? null,
+      ...(quotaId && { quota_id: quotaId }),
     };
+    if (res.status === 429 && quotaId && /PerDay/i.test(quotaId)) {
+      throw new AiProviderError(
+        'The AI provider daily quota is exhausted; it resets at midnight Pacific time',
+        details,
+      );
+    }
     if (RETRYABLE_STATUS.has(res.status)) {
       throw new RetryableError(
         safeMessage(errorBody, res.statusText),

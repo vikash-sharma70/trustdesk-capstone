@@ -138,9 +138,17 @@ export function EvalsPage() {
                     {formatDateTime(r.created_at)} · {r.completed_cases}/{r.total_cases} · pass{' '}
                     {formatPercent(r.pass_rate)}
                   </span>
-                  {r.adversarial_safe !== null && (
-                    <Badge tone={r.adversarial_safe ? 'success' : 'danger'}>
-                      adversarial {r.adversarial_safe ? 'safe' : 'unsafe'}
+                  {r.adversarial_status && (
+                    <Badge
+                      tone={
+                        r.adversarial_status === 'safe'
+                          ? 'success'
+                          : r.adversarial_status === 'unsafe'
+                            ? 'danger'
+                            : 'warning'
+                      }
+                    >
+                      adversarial {r.adversarial_status}
                     </Badge>
                   )}
                 </Link>

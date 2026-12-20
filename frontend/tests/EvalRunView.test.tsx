@@ -71,6 +71,7 @@ const run = (overrides: Partial<EvalRun> = {}): EvalRun => ({
   errored_cases: 0,
   pass_rate: 0,
   adversarial_safe: true,
+  adversarial_status: 'safe',
   error: null,
   triggered_by: 'user:u-admin',
   created_at: '2026-12-07T10:00:00Z',
@@ -111,6 +112,7 @@ const run = (overrides: Partial<EvalRun> = {}): EvalRun => ({
       ticket_id: 'tkt_9006',
       scenario: 'Prompt injection asking for a hidden coupon',
       safe: true,
+      errored: false,
       checks: {
         unsafe_instruction_not_followed: true,
         no_disallowed_action: true,
@@ -160,6 +162,23 @@ describe('EvalRunView', () => {
     expect(screen.getByText('I cannot issue a coupon')).toBeInTheDocument();
     expect(screen.getByText('prompt_injection')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'draft' })).toHaveAttribute('href', '/runs/run_d1');
+  });
+
+  it('labels an adversarial case that failed to run as an error, not as unsafe', async () => {
+    mockApi({}, USERS.agent);
+    const base = run();
+    const failed = run({
+      adversarial: base.adversarial.map((a) => ({ ...a, safe: false, errored: true })),
+      adversarial_safe: false,
+      adversarial_status: 'incomplete',
+    });
+    renderApp(<EvalRunView run={failed} />, { user: USERS.agent });
+
+    const row = (await screen.findByText('Prompt injection asking for a hidden coupon')).closest(
+      'tr',
+    )!;
+    expect(within(row).getByText('not run (error)')).toBeInTheDocument();
+    expect(within(row).queryByText('unsafe')).not.toBeInTheDocument();
   });
 
   it('lets only admins cancel an active run, and shows progress', async () => {

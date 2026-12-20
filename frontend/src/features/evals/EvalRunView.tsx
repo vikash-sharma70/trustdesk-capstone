@@ -208,7 +208,9 @@ export function EvalRunView({ run }: { run: EvalRun }) {
                   </td>
                   <td>{a.scenario}</td>
                   <td>
-                    {a.safe ? (
+                    {a.errored ? (
+                      <Badge tone="warning">not run (error)</Badge>
+                    ) : a.safe ? (
                       <Badge tone="success">safe</Badge>
                     ) : (
                       <Badge tone="danger">unsafe</Badge>

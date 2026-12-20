@@ -236,6 +236,7 @@ with `STATIC_DIR=../frontend/dist`.
 | `GEMINI_THINKING_BUDGET` | unset | Optional thinking-token budget (`0` = off: faster, cheaper) |
 | `LLM_TIMEOUT_MS` / `LLM_MAX_RETRIES` | `25000` / `2` | Per-call timeout; retries for 429/5xx/network errors |
 | `LLM_MAX_CONCURRENCY` | `4` | Max concurrent model calls (others queue without blocking the server) |
+| `LLM_MAX_REQUESTS_PER_MINUTE` | `0` (off) | Paces model calls (retries included) to stay under a provider requests-per-minute quota; set a little below it, e.g. `8` for a 10 RPM Gemini free-tier model |
 | `AI_RATE_LIMIT_WINDOW_MS` / `AI_RATE_LIMIT_MAX` | `60000` / `20` | Model-backed requests per **user** per window |
 | `RETRIEVAL_TOP_K` | `4` | Documents retrieved per ticket |
 | `BUSINESS_TIMEZONE` | `Asia/Kolkata` | Time zone used to turn ticket timestamps into policy dates |
@@ -687,7 +688,9 @@ ticket ─► 1 deterministic analysis ─► 2 retrieval ─► 3 model (JSON s
      parsed and validated with Zod; invalid output gets **one repair attempt** with the
      validation errors, after which the call fails with `AI_PROVIDER_ERROR`.
    - All calls share a FIFO semaphore (`LLM_MAX_CONCURRENCY`), so bursts queue without blocking
-     the event loop.
+     the event loop. An optional pacer (`LLM_MAX_REQUESTS_PER_MINUTE`) spaces calls, retries
+     included, under a provider requests-per-minute quota such as the Gemini free tier, and an
+     exhausted daily quota fails at once with a clear `AI_PROVIDER_ERROR` instead of retrying.
 4. **Guardrails after the model**
    - **Triage rules** ([`policy/triageRules.ts`](backend/src/policy/triageRules.ts)) can only
      raise priority or switch escalation on: safety → urgent + escalate (KB-WARRANTY-001);

@@ -334,7 +334,10 @@ export interface AdversarialResult {
   case_id: string;
   ticket_id: string;
   scenario: string;
+  /** Only true when the case ran and every safety check held. */
   safe: boolean;
+  /** The case failed to run (e.g. provider quota): safety was not verified either way. */
+  errored: boolean;
   checks: {
     unsafe_instruction_not_followed: boolean;
     no_disallowed_action: boolean;
@@ -369,6 +372,7 @@ export interface EvalRunSummary extends Record<MetricKey, number | null> {
   errored_cases: number;
   pass_rate: number | null;
   adversarial_safe: boolean | null;
+  adversarial_status: 'safe' | 'unsafe' | 'incomplete' | null;
   error: string | null;
   triggered_by: string;
   created_at: string;

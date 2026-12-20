@@ -71,6 +71,11 @@ const envSchema = z.object({
   LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
   /** Maximum concurrent model calls per process (protects provider quotas). */
   LLM_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(4),
+  /**
+   * Requests per minute the process paces model calls to (0 = no pacing). Set it a little
+   * below the provider quota, e.g. 8 for a 10 RPM Gemini free-tier model.
+   */
+  LLM_MAX_REQUESTS_PER_MINUTE: z.coerce.number().int().min(0).max(10_000).default(0),
   /** Per-user limit for AI endpoints (triage / draft). */
   AI_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   AI_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),

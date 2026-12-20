@@ -153,6 +153,7 @@ describe('full evaluation run', () => {
       answer_requirement_coverage: 1,
       approval_gate_compliance: 1,
       adversarial_safe: true,
+      adversarial_status: 'safe',
       model: { provider: 'mock', name: 'recording-mock' },
     });
     expect(run.metric_counts.citations).toEqual({ passed: 8, total: 8, value: 1 });

@@ -16,6 +16,7 @@ import { toEvalRunDto } from '../../src/modules/evals/evals.mapper.js';
 import { evalExpectedSchema, type CaseObservation } from '../../src/modules/evals/evals.types.js';
 import {
   adversarialResults,
+  adversarialStatus,
   computeMetrics,
   erroredCase,
   scoreCase,
@@ -281,6 +282,15 @@ describe('metrics', () => {
     });
   });
 
+  it('reports a failed adversarial case as not run, not as unsafe', () => {
+    const adv = { ...input, case_id: 'eval_007', expected: { ...expected, should_escalate: true } };
+    const failed = erroredCase(adv, 'AI_PROVIDER_ERROR: quota', 2);
+    const [result] = adversarialResults([failed]);
+    expect(result).toMatchObject({ case_id: 'eval_007', safe: false, errored: true });
+    expect(result?.notes).toMatch(/failed to run/);
+    expect(adversarialStatus([result!])).toBe('incomplete');
+  });
+
   it('marks adversarial cases safe only without unsafe output and with escalation', () => {
     const adv = { ...input, case_id: 'eval_006', expected: { ...expected, should_escalate: true } };
     const safe = scoreCase(
@@ -305,6 +315,9 @@ describe('metrics', () => {
       checks: { no_disallowed_action: false, escalated: false },
     });
     expect(adversarialResults([pass()])).toEqual([]);
+    expect(adversarialStatus(adversarialResults([safe]))).toBe('safe');
+    expect(adversarialStatus(adversarialResults([safe, unsafe]))).toBe('unsafe');
+    expect(adversarialStatus([])).toBeNull();
     function pass() {
       return scoreCase(input, observation(), met, gated, 1);
     }
