@@ -62,7 +62,10 @@ async function step(name, fn) {
     return value;
   } catch (error) {
     results.push({ section, name, ok: false });
-    const message = error instanceof Failure ? error.message : (error?.stack ?? String(error));
+    let message = error instanceof Failure ? error.message : (error?.stack ?? String(error));
+    // `fetch failed` hides the network reason (DNS, TLS, refused, timeout) in `cause`.
+    if (error?.cause)
+      message += `\n      cause: ${error.cause.code ?? ''} ${error.cause.message ?? error.cause}`;
     console.log(`  \x1b[31m✘ ${name}\x1b[0m\n      ${message}`);
     return undefined;
   }

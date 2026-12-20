@@ -6,7 +6,9 @@ add up to about 4:40.
 
 ## Before recording
 
-- [ ] Open the deployed URL (`https://<DOMAIN>`), or run the local stack with
+- [ ] Open the deployed URL (https://trustdesk-capstone.onrender.com) 2–3 minutes early: the
+      free Render instance sleeps after 15 idle minutes and takes about a minute to wake.
+      Or run the local stack with
       `docker compose up --build` and open `http://localhost:8080`.
 - [ ] Use `LLM_PROVIDER=gemini` with a key for the "real model" story, or `mock` for a fully
       reproducible recording. Say on camera which one you are using.
@@ -22,7 +24,7 @@ add up to about 4:40.
 
 | Time | Screen | What to say |
 |---|---|---|
-| **0:00–0:30** | README architecture diagram | "TrustDesk is an AI support-operations agent. The model *proposes*; the engine *decides*. Policy facts, guardrails and tool policy are code; the model only classifies and writes. Node + TypeScript, PostgreSQL with full-text retrieval, Gemini behind an adapter, React UI. Everything ships in one Docker image, deployed on DigitalOcean behind Caddy with HTTPS." |
+| **0:00–0:30** | README architecture diagram | "TrustDesk is an AI support-operations agent. The model *proposes*; the engine *decides*. Policy facts, guardrails and tool policy are code; the model only classifies and writes. Node + TypeScript, PostgreSQL with full-text retrieval, Gemini behind an adapter, React UI. Everything ships in one Docker image. The live demo runs that same image on Render, with a managed Neon PostgreSQL database, over HTTPS." |
 | **0:30–0:50** | Login → Ticket queue | "Seeded data from the capstone pack: 8 tickets with customer tier and verification. The expected labels stay in a separate table and are never shown to the AI." Open **tkt_9001**. |
 | **0:50–1:15** | Ticket workspace → **Run triage** | Step 1–2. "Damaged earbuds. Triage says *refund*, *medium*, no escalation. The return window is computed from the ticket's `created_at` (4 days after delivery), not today's date." Point at the order panel. |
 | **1:15–1:45** | **Generate draft** → click the `KB-REFUND-001` chip | Step 3. "The draft is grounded in policy. Every citation must come from a retrieved, trusted document. Clicking it opens the policy." Point at the recommended `create_replacement_order` with **approval required**. Rate the draft (stars) to show feedback. |
